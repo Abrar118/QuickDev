@@ -5,10 +5,22 @@ pub enum FormKind {
     App,
 }
 
+/// What a field's Browse button asks the system file picker for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Browse {
+    /// Any directory; stored as an absolute path.
+    Directory,
+    /// A directory inside the selected project; stored relative to its root.
+    ProjectDirectory,
+    /// An executable or app bundle; stored as an absolute path.
+    Application,
+}
+
 pub struct Field {
     pub label: &'static str,
     pub hint: &'static str,
     pub value: String,
+    pub browse: Option<Browse>,
 }
 
 pub struct Form {
@@ -23,7 +35,13 @@ fn field(label: &'static str, hint: &'static str, value: &str) -> Field {
         label,
         hint,
         value: value.to_string(),
+        browse: None,
     }
+}
+
+fn browsable(mut f: Field, browse: Browse) -> Field {
+    f.browse = Some(browse);
+    f
 }
 
 impl Form {
@@ -32,7 +50,10 @@ impl Form {
             kind: FormKind::Project,
             title: "Register project",
             fields: vec![
-                field("Directory", "/path/to/project", default_dir),
+                browsable(
+                    field("Directory", "/path/to/project", default_dir),
+                    Browse::Directory,
+                ),
                 field("Copy setup from", "registered project name (optional)", ""),
             ],
             active: 0,
@@ -45,7 +66,10 @@ impl Form {
             title: "Add terminal",
             fields: vec![
                 field("Name", "tab title", ""),
-                field("Path", "relative to the project (. for root)", "."),
+                browsable(
+                    field("Path", "relative to the project (. for root)", "."),
+                    Browse::ProjectDirectory,
+                ),
                 field("Command", "startup command (optional)", ""),
                 field("Emulator", "ghostty, kitty, … (optional)", ""),
             ],
@@ -59,7 +83,10 @@ impl Form {
             title: "Add application",
             fields: vec![
                 field("Name", "display name", ""),
-                field("Path", "app path or command on PATH", ""),
+                browsable(
+                    field("Path", "app path or command on PATH", ""),
+                    Browse::Application,
+                ),
                 field(
                     "Arguments",
                     "e.g. {root} to open the project (optional)",
@@ -95,5 +122,48 @@ impl Form {
 
     pub fn backspace(&mut self) {
         self.fields[self.active].value.pop();
+    }
+}
+
+/// Converts a picked path into the value a field stores.
+pub fn browsed_value(
+    kind: Browse,
+    picked: &std::path::Path,
+    project_root: Option<&std::path::Path>,
+) -> Result<String, String> {
+    match kind {
+        Browse::Directory | Browse::Application => Ok(picked.to_string_lossy().to_string()),
+        Browse::ProjectDirectory => {
+            let root = project_root.ok_or("select a project first")?;
+            let relative = picked
+                .strip_prefix(root)
+                .map_err(|_| format!("choose a folder inside {}", root.display()))?;
+            let text = relative.to_string_lossy().to_string();
+            Ok(if text.is_empty() {
+                ".".to_string()
+            } else {
+                format!("./{text}")
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn project_directory_is_stored_relative_to_the_root() {
+        let root = Path::new("/work/shop");
+        let rel = |p: &str| browsed_value(Browse::ProjectDirectory, Path::new(p), Some(root));
+        assert_eq!(rel("/work/shop").unwrap(), ".");
+        assert_eq!(rel("/work/shop/web").unwrap(), "./web");
+        assert!(rel("/work/other").is_err());
+        assert!(browsed_value(Browse::ProjectDirectory, root, None).is_err());
+        assert_eq!(
+            browsed_value(Browse::Directory, Path::new("/x/y"), None).unwrap(),
+            "/x/y"
+        );
     }
 }

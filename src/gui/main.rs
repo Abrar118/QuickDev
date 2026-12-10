@@ -3,7 +3,9 @@ mod form;
 mod theme;
 
 use gpui::prelude::*;
-use gpui::{px, size, Bounds, WindowBounds, WindowOptions};
+use gpui::{
+    point, px, size, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+};
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -27,6 +29,13 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: true,
                 app_id: Some("quickdev-gui".to_string()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("QuickDev".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(12.), px(12.))),
+                }),
+                window_decorations: Some(WindowDecorations::Client),
+                window_min_size: Some(size(px(900.), px(560.))),
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| app::QuickDevApp::new(global_path, font, window, cx)),

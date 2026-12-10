@@ -5,5 +5,5 @@ Comment=Launch project terminals and apps
 Exec=quickdev-gui
 Icon=quickdev
 Terminal=false
-Categories=Development;Utility;
+Categories=Development;
 StartupWMClass=quickdev-gui

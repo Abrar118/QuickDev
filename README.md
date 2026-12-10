@@ -117,8 +117,9 @@ quickdev-gui
 
 On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
 
-To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to `~/.local/share/icons/hicolor/scalable/apps/quickdev.svg` and `packaging/linux/quickdev-gui.desktop` to `~/.local/share/applications/`.
+To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to `~/.local/share/icons/hicolor/scalable/apps/quickdev.svg` and `packaging/linux/quickdev-gui.desktop` to `~/.local/share/applications/`, then run `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor` so a stale icon cache does not hide the icon.
 
+- **Path pickers**: Browse buttons open the system file dialog for project, terminal and app paths
 - **Projects sidebar**: recent-first, with health dots; add, deregister (optionally deleting the config), prune, and a Doctor check
 - **Canvas**: per project, a node-and-edge graph of project → working directory → terminals, and project → apps. Terminals sharing a directory share a node. Drag to pan; click nodes to pick what to launch
 - **Items**: checklist of terminals and apps; add or remove them

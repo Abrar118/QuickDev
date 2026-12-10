@@ -1,9 +1,10 @@
-use crate::form::{Form, FormKind};
+use crate::form::{browsed_value, Browse, Form, FormKind};
 use crate::theme::{self, c};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, SharedString, Stateful, Window,
+    canvas, div, point, px, AnyElement, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point,
+    SharedString, Stateful, Window, WindowControlArea,
 };
 use quickdev::config::SUPPORTED_EMULATORS;
 use quickdev::graph::{self, Graph, ItemRef, NodeKind, NODE_H, NODE_W};
@@ -543,28 +544,37 @@ fn kind_label(kind: NodeKind) -> &'static str {
 }
 
 impl Render for QuickDevApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = self.form.as_ref().map(|f| self.form_overlay(f, cx));
         div()
             .id("root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(c(theme::BG))
             .text_color(c(theme::TEXT))
             .when_some(self.font.clone(), |d, font| d.font_family(font))
-            .child(self.sidebar(cx))
+            .child(self.titlebar(window))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .child(self.main_panel(cx))
-                    .child(self.log_panel(cx)),
+                    .flex_row()
+                    .child(self.sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.main_panel(cx))
+                            .child(self.log_panel(cx)),
+                    ),
             )
-            .children(self.form.as_ref().map(|f| self.form_overlay(f)))
+            .children(overlay)
     }
 }
 
@@ -1275,7 +1285,71 @@ impl QuickDevApp {
             )
     }
 
-    fn form_overlay(&self, form: &Form) -> impl IntoElement {
+    fn form_overlay(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
+        let fields =
+            form.fields.iter().enumerate().map(|(i, f)| {
+                let active = i == form.active;
+                let value = if f.value.is_empty() {
+                    div().text_color(c(theme::DIM)).child(f.hint)
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .child(div().truncate().child(f.value.clone()))
+                        .when(active, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .ml_px()
+                                    .w(px(1.5))
+                                    .h(px(16.))
+                                    .bg(c(theme::ACCENT)),
+                            )
+                        })
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(c(theme::DIM)).child(f.label))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("field-{i}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(c(if active {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::CONTROL
+                                    }))
+                                    .bg(c(theme::BG))
+                                    .text_sm()
+                                    .cursor_text()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(form) = this.form.as_mut() {
+                                            form.active = i;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(value),
+                            )
+                            .when(f.browse.is_some(), |d| {
+                                d.child(button(format!("browse-{i}"), "Browse…").on_click(
+                                    cx.listener(move |this, _, _, cx| this.browse(i, cx)),
+                                ))
+                            }),
+                    )
+            });
+
         div()
             .absolute()
             .size_full()
@@ -1285,7 +1359,7 @@ impl QuickDevApp {
             .bg(c(theme::BG).opacity(0.8))
             .child(
                 div()
-                    .w(px(520.))
+                    .w(px(560.))
                     .p_5()
                     .flex()
                     .flex_col()
@@ -1300,50 +1374,194 @@ impl QuickDevApp {
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(form.title),
                     )
-                    .children(form.fields.iter().enumerate().map(|(i, f)| {
-                        let active = i == form.active;
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_xs().text_color(c(theme::DIM)).child(f.label))
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(c(if active {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::CONTROL
-                                    }))
-                                    .bg(c(theme::BG))
-                                    .text_sm()
-                                    .child(if f.value.is_empty() {
-                                        div().text_color(c(theme::DIM)).child(f.hint)
-                                    } else {
-                                        div().flex().items_center().child(f.value.clone()).when(
-                                            active,
-                                            |d| {
-                                                d.child(
-                                                    div()
-                                                        .ml_px()
-                                                        .w(px(1.5))
-                                                        .h(px(16.))
-                                                        .bg(c(theme::ACCENT)),
-                                                )
-                                            },
-                                        )
-                                    }),
-                            )
-                    }))
+                    .children(fields)
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(c(theme::DIM))
-                            .child("Tab next field · Enter save · Esc cancel · Ctrl/Cmd+V paste"),
+                            .pt_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(theme::DIM))
+                                    .child("Tab next field · Enter save · Esc cancel"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(button("form-cancel", "Cancel").on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.form = None;
+                                            cx.notify();
+                                        },
+                                    )))
+                                    .child(primary("form-save", "Save").on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.submit_form();
+                                            cx.notify();
+                                        },
+                                    ))),
+                            ),
                     ),
             )
     }
+
+    fn browse(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(kind) = self
+            .form
+            .as_ref()
+            .and_then(|f| f.fields.get(index))
+            .and_then(|f| f.browse)
+        else {
+            return;
+        };
+        let root = self.current().map(|p| p.root());
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: kind == Browse::Application,
+            directories: kind != Browse::Application,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = match picked.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => browsed_value(kind, &path, root.as_deref()).map(Some),
+                    None => Ok(None),
+                },
+                Ok(Ok(None)) | Err(_) => Ok(None),
+                Ok(Err(e)) => Err(format!("could not open the file picker: {e}")),
+            };
+            this.update(cx, |app, cx| {
+                match outcome {
+                    Ok(Some(value)) => {
+                        if let Some(field) = app.form.as_mut().and_then(|f| f.fields.get_mut(index))
+                        {
+                            field.value = value;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => app.fail(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn titlebar(&self, window: &Window) -> impl IntoElement {
+        let controls = window.window_controls();
+        let control = |id: &'static str, area: WindowControlArea, glyph: AnyElement| {
+            div()
+                .id(id)
+                .w(px(40.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .window_control_area(area)
+                .hover(move |s| {
+                    s.bg(c(if area == WindowControlArea::Close {
+                        theme::ERR
+                    } else {
+                        theme::SELECT
+                    }))
+                })
+                .child(glyph)
+        };
+        let line = |from: (f32, f32), to: (f32, f32)| (from, to);
+        div()
+            .id("titlebar")
+            .h(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(c(theme::PANEL))
+            .border_b_1()
+            .border_color(c(theme::BORDER))
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .when(cfg!(target_os = "macos"), |d| d.pl(px(80.)))
+                    .when(!cfg!(target_os = "macos"), |d| d.pl_4())
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c(theme::DIM))
+                    .child("QuickDev"),
+            )
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(controls.minimize, |d| {
+                            d.child(
+                                control(
+                                    "win-min",
+                                    WindowControlArea::Min,
+                                    glyph(vec![line((0., 5.), (10., 5.))]),
+                                )
+                                .on_click(|_, window, _| window.minimize_window()),
+                            )
+                        })
+                        .when(controls.maximize, |d| {
+                            d.child(
+                                control(
+                                    "win-max",
+                                    WindowControlArea::Max,
+                                    glyph(vec![
+                                        line((0., 0.), (10., 0.)),
+                                        line((10., 0.), (10., 10.)),
+                                        line((10., 10.), (0., 10.)),
+                                        line((0., 10.), (0., 0.)),
+                                    ]),
+                                )
+                                .on_click(|_, window, _| window.zoom_window()),
+                            )
+                        })
+                        .child(
+                            control(
+                                "win-close",
+                                WindowControlArea::Close,
+                                glyph(vec![line((0., 0.), (10., 10.)), line((10., 0.), (0., 10.))]),
+                            )
+                            .on_click(|_, window, _| window.remove_window()),
+                        ),
+                )
+            })
+    }
+}
+
+/// A 10×10 line icon for the window controls, drawn so it matches the UI's
+/// stroke weight on every platform.
+fn glyph(lines: Vec<((f32, f32), (f32, f32))>) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for ((x1, y1), (x2, y2)) in &lines {
+                let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                let mut builder = PathBuilder::stroke(px(1.2));
+                builder.move_to(at(*x1, *y1));
+                builder.line_to(at(*x2, *y2));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, c(theme::TEXT));
+                }
+            }
+        },
+    )
+    .w(px(10.))
+    .h(px(10.))
+    .into_any_element()
 }
