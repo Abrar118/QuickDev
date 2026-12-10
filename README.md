@@ -1,3 +1,11 @@
+<p align="center">
+  <img src="assets/icon.svg" width="96" alt="QuickDev app icon">
+</p>
+
+<p align="center">
+  <img src="assets/logo.svg" width="380" alt="QuickDev logo">
+</p>
+
 # QuickDev
 
 [![crates.io](https://img.shields.io/crates/v/quickdev?logo=rust)](https://crates.io/crates/quickdev)
@@ -107,7 +115,9 @@ cargo install quickdev --features gui   # installs the `quickdev-gui` binary
 quickdev-gui
 ```
 
-Building needs GPUI's platform dependencies (see the [GPUI docs](https://www.gpui.rs)).
+On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
+
+To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to `~/.local/share/icons/hicolor/scalable/apps/quickdev.svg` and `packaging/linux/quickdev-gui.desktop` to `~/.local/share/applications/`.
 
 - **Projects sidebar**: recent-first, with health dots; add, deregister (optionally deleting the config), prune, and a Doctor check
 - **Canvas**: per project, a node-and-edge graph of project → working directory → terminals, and project → apps. Terminals sharing a directory share a node. Drag to pan; click nodes to pick what to launch
