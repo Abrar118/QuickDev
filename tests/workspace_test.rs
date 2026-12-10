@@ -1,0 +1,189 @@
+use quickdev::graph::ItemRef;
+use quickdev::models::{AppEntry, TerminalEntry};
+use quickdev::workspace::*;
+use std::fs;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+fn setup() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let global = dir.path().join("config.toml");
+    (dir, global)
+}
+
+fn project_dir(parent: &TempDir, name: &str) -> PathBuf {
+    let p = parent.path().join(name);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn term(name: &str, path: &str) -> TerminalEntry {
+    TerminalEntry {
+        name: name.into(),
+        path: path.into(),
+        command: Some("echo hi".into()),
+        emulator: None,
+    }
+}
+
+#[test]
+fn init_registers_a_project_and_refuses_a_second_time() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "alpha");
+    assert_eq!(init_project(&global, &p, None).unwrap(), "alpha");
+    assert!(p.join(".quickdev.toml").exists());
+    assert!(init_project(&global, &p, None)
+        .unwrap_err()
+        .contains("already"));
+
+    let snap = load_snapshot(&global).unwrap();
+    assert_eq!(snap.projects.len(), 1);
+    assert!(snap.projects[0].status.is_healthy());
+    assert_eq!(
+        snap.projects[0].config.as_ref().unwrap().project.name,
+        "alpha"
+    );
+}
+
+#[test]
+fn init_from_template_copies_items_and_dedupes_names() {
+    let (dir, global) = setup();
+    let a = project_dir(&dir, "same");
+    init_project(&global, &a, None).unwrap();
+    add_terminal(&a.join(".quickdev.toml"), &a, term("api", ".")).unwrap();
+
+    let sub = project_dir(&dir, "nested");
+    let b = sub.join("same");
+    fs::create_dir_all(&b).unwrap();
+    let name = init_project(&global, &b, Some("same")).unwrap();
+    assert_eq!(name, "same-2");
+    let snap = load_snapshot(&global).unwrap();
+    let copied = snap
+        .projects
+        .iter()
+        .find(|p| p.status.name == "same-2")
+        .unwrap();
+    assert_eq!(copied.config.as_ref().unwrap().terminals[0].name, "api");
+    assert!(init_project(&global, &project_dir(&dir, "c"), Some("nope")).is_err());
+}
+
+#[test]
+fn add_and_remove_items_enforce_cli_rules() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "beta");
+    init_project(&global, &p, None).unwrap();
+    let cfg = p.join(".quickdev.toml");
+
+    add_terminal(&cfg, &p, term("api", ".")).unwrap();
+    assert!(add_terminal(&cfg, &p, term("api", "."))
+        .unwrap_err()
+        .contains("already exists"));
+    assert!(add_terminal(&cfg, &p, term("../escape", "../..")).is_err());
+    add_app(
+        &cfg,
+        AppEntry {
+            name: "Code".into(),
+            path: "code".into(),
+            args: Some(vec![".".into()]),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(remove_item(&cfg, ItemRef::Terminal(0)).unwrap(), "api");
+    assert_eq!(remove_item(&cfg, ItemRef::App(0)).unwrap(), "Code");
+    assert!(remove_item(&cfg, ItemRef::App(0)).is_err());
+}
+
+#[test]
+fn deregister_keeps_or_deletes_the_config() {
+    let (dir, global) = setup();
+    let a = project_dir(&dir, "keep");
+    let b = project_dir(&dir, "drop");
+    init_project(&global, &a, None).unwrap();
+    init_project(&global, &b, None).unwrap();
+
+    assert_eq!(deregister_project(&global, &a, false).unwrap(), "keep");
+    assert!(a.join(".quickdev.toml").exists());
+    assert_eq!(deregister_project(&global, &b, true).unwrap(), "drop");
+    assert!(!b.join(".quickdev.toml").exists());
+    assert!(deregister_project(&global, &a, false).is_err());
+    assert!(load_snapshot(&global).unwrap().projects.is_empty());
+}
+
+#[test]
+fn prune_removes_only_unhealthy_projects() {
+    let (dir, global) = setup();
+    let ok = project_dir(&dir, "ok");
+    let gone = project_dir(&dir, "gone");
+    init_project(&global, &ok, None).unwrap();
+    init_project(&global, &gone, None).unwrap();
+    fs::remove_dir_all(&gone).unwrap();
+
+    assert_eq!(prune(&global).unwrap(), vec!["gone".to_string()]);
+    assert!(prune(&global).unwrap().is_empty());
+    assert_eq!(load_snapshot(&global).unwrap().projects.len(), 1);
+}
+
+#[test]
+fn emulator_setting_round_trips_and_rejects_unknown() {
+    let (_dir, global) = setup();
+    set_emulator(&global, Some("kitty")).unwrap();
+    assert_eq!(
+        load_snapshot(&global).unwrap().emulator.as_deref(),
+        Some("kitty")
+    );
+    assert!(set_emulator(&global, Some("nonsense")).is_err());
+    set_emulator(&global, None).unwrap();
+    assert_eq!(load_snapshot(&global).unwrap().emulator, None);
+}
+
+#[test]
+fn dry_run_launch_plans_only_the_picked_items_and_does_not_stamp() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "gamma");
+    init_project(&global, &p, None).unwrap();
+    let cfg = p.join(".quickdev.toml");
+    add_terminal(&cfg, &p, term("one", ".")).unwrap();
+    add_terminal(&cfg, &p, term("two", ".")).unwrap();
+
+    let snap = load_snapshot(&global).unwrap();
+    let view = &snap.projects[0];
+    let plan = launch(&global, view, Some(&[ItemRef::Terminal(1)]), true).unwrap();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].label, "two");
+    assert!(launch(&global, view, Some(&[]), true).is_err());
+    assert_eq!(
+        load_snapshot(&global).unwrap().projects[0]
+            .status
+            .last_launched,
+        None
+    );
+}
+
+#[test]
+fn validate_reports_a_hand_broken_config() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "delta");
+    init_project(&global, &p, None).unwrap();
+    fs::write(
+        p.join(".quickdev.toml"),
+        "[project]\nname = \"delta\"\n[[applications]]\nname = \"Ghost\"\npath = \"/no/such/app\"\n",
+    )
+    .unwrap();
+    let snap = load_snapshot(&global).unwrap();
+    let report = validate(&snap.projects[0]).unwrap();
+    assert!(report.is_ok());
+    assert_eq!(report.warnings.len(), 1);
+}
+
+#[test]
+fn unreadable_project_config_surfaces_a_load_error() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "eps");
+    init_project(&global, &p, None).unwrap();
+    fs::write(p.join(".quickdev.toml"), "not = [valid").unwrap();
+    let snap = load_snapshot(&global).unwrap();
+    assert!(snap.projects[0].config.is_none());
+    assert!(snap.projects[0].load_error.is_some());
+    assert!(validate(&snap.projects[0]).is_none());
+}

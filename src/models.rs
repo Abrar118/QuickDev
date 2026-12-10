@@ -23,7 +23,7 @@ pub struct GlobalProjectEntry {
     pub last_launched: Option<u64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
     pub project: ProjectEntry,
     // See the note on `GlobalConfig::projects`.
@@ -33,12 +33,12 @@ pub struct ProjectConfig {
     pub applications: Vec<AppEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectEntry {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalEntry {
     pub name: String,
     pub path: String,

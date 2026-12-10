@@ -98,6 +98,25 @@ choco install fzf
 quickdev --help
 ```
 
+### Optional: Desktop UI
+
+A [GPUI](https://www.gpui.rs) desktop app ships alongside the CLI. It reads and writes the same `.quickdev.toml` files and global index, so the two can be used interchangeably. It is opt-in so the default install stays light:
+
+```bash
+cargo install quickdev --features gui   # installs the `quickdev-gui` binary
+quickdev-gui
+```
+
+Building needs GPUI's platform dependencies (see the [GPUI docs](https://www.gpui.rs)).
+
+- **Projects sidebar**: recent-first, with health dots; add, deregister (optionally deleting the config), prune, and a Doctor check
+- **Canvas**: per project, a node-and-edge graph of project → working directory → terminals, and project → apps. Terminals sharing a directory share a node. Drag to pan; click nodes to pick what to launch
+- **Items**: checklist of terminals and apps; add or remove them
+- **Launch**: all, selected, or dry run, with per-item results in the activity log
+- **Validate** and the global **emulator** setting (click to cycle)
+
+`quickdev capture` and `quickdev edit` remain CLI-only.
+
 ### Optional: Enable shell completion
 
 Add one line to your shell's startup file, then open a new shell:
