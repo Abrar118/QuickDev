@@ -1,41 +1,54 @@
-use gpui::{rgb, Rgba};
+use gpui::{rgb, Hsla, Rgba};
 
-// Olive "Midnight Garden" palette: #0F1A12 #4E6124 #748A3B #AFC18B #E4DDC7.
-// Surfaces are tints of the canvas toward the olive hue; ERR and WARN are the
-// terracotta and gold from the same olive palette family, since status needs hues
-// the five base colours do not provide.
-pub const BG: u32 = 0x0F1A12;
-pub const PANEL: u32 = 0x162314;
-pub const RAISED: u32 = 0x1E2D1A;
-pub const SELECT: u32 = 0x2A3D1E;
-pub const BORDER: u32 = 0x34472A;
-pub const EDGE: u32 = 0x4E6124;
+// "Linen Paper": a light theme from the olive palette family. Linen and paper
+// surfaces, dark olive ink, olive for actions, sage for selection.
+pub const PAPER: u32 = 0xF7F6F0;
+pub const LINEN: u32 = 0xF2EDE3;
+pub const SAND: u32 = 0xE4DDC7;
+pub const STONE: u32 = 0xD9D2C4;
+pub const SAGE_LINE: u32 = 0xA8B18A;
+pub const EDGE: u32 = 0x8FA36A;
 pub const CONTROL: u32 = 0x748A3B;
-pub const TEXT: u32 = 0xE4DDC7;
-pub const DIM: u32 = 0xA2AC88;
-pub const ACCENT: u32 = 0xAFC18B;
-pub const ACCENT_HOVER: u32 = 0xC3D2A4;
-pub const ON_ACCENT: u32 = BG;
-pub const OK: u32 = 0x9DB35B;
-pub const WARN: u32 = 0xE2C07A;
+pub const OLIVE: u32 = 0x4E6124;
+pub const INK_SOFT: u32 = 0x3B3F2A;
+pub const INK: u32 = 0x23261B;
+pub const SAGE: u32 = 0xAFC18B;
+pub const GOLD: u32 = 0xE2C07A;
+pub const WARN_BG: u32 = 0xF6E6A8;
 pub const ERR: u32 = 0xE58A62;
+pub const HEALTHY: u32 = 0x5E6F2D;
 
 pub fn c(hex: u32) -> Rgba {
     rgb(hex)
 }
 
+pub fn alpha(hex: u32, a: f32) -> Hsla {
+    let mut color: Hsla = rgb(hex).into();
+    color.a = a;
+    color
+}
+
 /// GPUI cannot always resolve its default system font on Linux, so the first
-/// installed family from this list is set explicitly.
+/// installed family from each list is set explicitly.
 pub const FONT_PREFERENCE: &[&str] = &[
     "Inter",
+    "Helvetica Neue",
+    "Segoe UI",
     "Ubuntu",
     "Noto Sans",
     "Cantarell",
-    "Segoe UI",
-    "Helvetica Neue",
     "DejaVu Sans",
-    "Liberation Sans",
     "Arial",
+];
+
+pub const MONO_PREFERENCE: &[&str] = &[
+    "JetBrains Mono",
+    "SF Mono",
+    "Menlo",
+    "Cascadia Mono",
+    "Consolas",
+    "Ubuntu Mono",
+    "DejaVu Sans Mono",
 ];
 
 #[cfg(test)]
@@ -62,24 +75,28 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    fn assert_aa(fg: u32, bg: u32, min: f64) {
+        let ratio = contrast(fg, bg);
+        assert!(ratio >= min, "{fg:06x} on {bg:06x} is {ratio:.2}");
+    }
+
     #[test]
-    fn text_roles_meet_aa_on_every_surface() {
-        for surface in [BG, PANEL, RAISED, SELECT] {
-            for fg in [TEXT, DIM, ACCENT, OK, WARN, ERR] {
-                assert!(
-                    contrast(fg, surface) >= 4.5,
-                    "{fg:06x} on {surface:06x} is {:.2}",
-                    contrast(fg, surface)
-                );
-            }
+    fn ink_is_readable_on_every_surface() {
+        for surface in [PAPER, LINEN, SAND, STONE, SAGE, GOLD, WARN_BG, ERR] {
+            assert_aa(INK, surface, 4.5);
+        }
+        for surface in [PAPER, LINEN, SAND, SAGE] {
+            assert_aa(INK_SOFT, surface, 4.5);
         }
     }
 
     #[test]
-    fn primary_button_and_form_borders_are_legible() {
-        assert!(contrast(ON_ACCENT, ACCENT) >= 4.5);
-        assert!(contrast(ON_ACCENT, ACCENT_HOVER) >= 4.5);
-        assert!(contrast(CONTROL, PANEL) >= 3.0);
-        assert!(contrast(CONTROL, BG) >= 3.0);
+    fn primary_actions_and_controls_are_legible() {
+        assert_aa(PAPER, OLIVE, 4.5);
+        assert_aa(PAPER, INK_SOFT, 4.5);
+        assert_aa(PAPER, INK, 4.5);
+        assert_aa(OLIVE, PAPER, 4.5);
+        assert_aa(CONTROL, PAPER, 3.0);
+        assert_aa(OLIVE, SAGE, 3.0);
     }
 }

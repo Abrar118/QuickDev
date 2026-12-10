@@ -1,10 +1,10 @@
 use crate::form::{browsed_value, Browse, Form, FormKind};
-use crate::theme::{self, c};
+use crate::theme::{self, alpha, c};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, AnyElement, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point,
-    SharedString, Stateful, Window, WindowControlArea,
+    canvas, div, point, px, svg, AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
+    PathPromptOptions, Pixels, Point, SharedString, Stateful, Window, WindowControlArea,
 };
 use quickdev::config::SUPPORTED_EMULATORS;
 use quickdev::graph::{self, Graph, ItemRef, NodeKind, NODE_H, NODE_W};
@@ -52,7 +52,10 @@ pub struct QuickDevApp {
     confirm: Option<Confirm>,
     log: Vec<Line>,
     busy: bool,
+    log_filter: Option<Level>,
+    zoom: f32,
     font: Option<SharedString>,
+    mono: Option<SharedString>,
     focus: FocusHandle,
 }
 
@@ -60,6 +63,7 @@ impl QuickDevApp {
     pub fn new(
         global_path: PathBuf,
         font: Option<String>,
+        mono: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,7 +85,10 @@ impl QuickDevApp {
             confirm: None,
             log: vec![],
             busy: false,
+            log_filter: None,
+            zoom: 1.0,
             font: font.map(SharedString::from),
+            mono: mono.map(SharedString::from),
             focus,
         };
         app.reload();
@@ -157,6 +164,7 @@ impl QuickDevApp {
         self.checked.clear();
         self.confirm = None;
         self.pan = point(px(0.), px(0.));
+        self.zoom = 1.0;
         self.rebuild_graph();
     }
 
@@ -476,70 +484,125 @@ impl QuickDevApp {
     }
 }
 
-fn styled_button(
+fn icon(name: &'static str, size: f32, color: u32) -> impl IntoElement {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .flex_none()
+        .size(px(size))
+        .text_color(c(color))
+}
+
+/// An edge's start and end anchors in graph coordinates, and whether it is highlighted.
+type EdgeLine = ((f32, f32), (f32, f32), bool);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+fn button(
     id: impl Into<SharedString>,
+    glyph: Option<&'static str>,
     label: impl Into<SharedString>,
-    bg: u32,
-    border: u32,
-    fg: u32,
-    hover: u32,
+    look: Look,
 ) -> Stateful<Div> {
+    let (bg, border, fg, hover) = match look {
+        Look::Primary => (theme::OLIVE, theme::OLIVE, theme::PAPER, theme::INK_SOFT),
+        Look::Secondary => (theme::PAPER, theme::SAGE_LINE, theme::INK, theme::SAND),
+        Look::Danger => (theme::PAPER, theme::ERR, theme::INK, theme::SAND),
+    };
     div()
         .id(id.into())
-        .px_3()
-        .py_1()
-        .rounded_md()
+        .h(px(34.))
+        .px(px(14.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(px(8.))
         .border_1()
         .border_color(c(border))
         .bg(c(bg))
-        .text_sm()
+        .text_size(px(13.))
+        .font_weight(if look == Look::Primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .text_color(c(fg))
         .cursor_pointer()
         .hover(move |s| s.bg(c(hover)))
+        .when_some(glyph, |d, g| d.child(icon(g, 16., fg)))
         .child(label.into())
 }
 
-fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
-    styled_button(
-        id,
-        label,
-        theme::RAISED,
-        theme::BORDER,
-        theme::TEXT,
-        theme::BORDER,
-    )
-}
-
-fn primary(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
-    styled_button(
-        id,
-        label,
-        theme::ACCENT,
-        theme::ACCENT,
-        theme::ON_ACCENT,
-        theme::ACCENT_HOVER,
-    )
-}
-
 fn disabled(b: Stateful<Div>) -> Stateful<Div> {
-    b.opacity(0.4).cursor_default()
+    b.opacity(0.45).cursor_default()
 }
 
-fn kind_color(kind: NodeKind) -> u32 {
+fn ring(color: u32, spread: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: c(color).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(spread),
+        inset: false,
+    }]
+}
+
+fn lift(a: f32, y: f32, blur: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: alpha(0x0F1A12, a),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+fn kind_icon(kind: NodeKind) -> (&'static str, u32, u32) {
     match kind {
-        NodeKind::Project => theme::TEXT,
-        NodeKind::Dir => theme::DIM,
-        NodeKind::Terminal => theme::OK,
-        NodeKind::App => theme::WARN,
+        NodeKind::Project => ("zap", theme::INK, theme::PAPER),
+        NodeKind::Dir => ("folder", theme::STONE, theme::INK),
+        NodeKind::Terminal => ("terminal", theme::OLIVE, theme::PAPER),
+        NodeKind::App => ("code", theme::GOLD, theme::INK),
     }
 }
 
-fn kind_label(kind: NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Project => "PROJECT",
-        NodeKind::Dir => "DIRECTORY",
-        NodeKind::Terminal => "TERMINAL",
-        NodeKind::App => "APP",
+fn level_badge(level: Level) -> (&'static str, u32) {
+    match level {
+        Level::Info => ("INFO", theme::SAND),
+        Level::Ok => ("OK", theme::SAGE),
+        Level::Warn => ("WARN", theme::WARN_BG),
+        Level::Err => ("ERROR", theme::ERR),
+    }
+}
+
+fn summary(view: &ProjectView) -> String {
+    if let Some(issue) = view.status.issue() {
+        return match issue {
+            "path missing" => "Directory not found".to_string(),
+            other => other.to_string(),
+        };
+    }
+    match &view.config {
+        Some(cfg) => format!(
+            "{} · {}",
+            count(cfg.terminals.len(), "terminal"),
+            count(cfg.applications.len(), "app")
+        ),
+        None => "Config could not be read".to_string(),
+    }
+}
+
+fn count(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
     }
 }
 
@@ -553,8 +616,9 @@ impl Render for QuickDevApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c(theme::BG))
-            .text_color(c(theme::TEXT))
+            .bg(c(theme::PAPER))
+            .text_color(c(theme::INK))
+            .text_size(px(13.))
             .when_some(self.font.clone(), |d, font| d.font_family(font))
             .child(self.titlebar(window))
             .child(
@@ -579,23 +643,139 @@ impl Render for QuickDevApp {
 }
 
 impl QuickDevApp {
+    fn mono_text(&self, text: impl Into<SharedString>) -> Div {
+        div()
+            .when_some(self.mono.clone(), |d, f| d.font_family(f))
+            .child(text.into())
+    }
+
+    fn node_checked(&self, index: usize) -> bool {
+        match self.graph.nodes[index].item {
+            Some(item) => self.checked.contains(&item),
+            None => {
+                let kids: Vec<_> = self
+                    .graph
+                    .edges
+                    .iter()
+                    .filter(|e| e.from == index)
+                    .filter_map(|e| self.graph.nodes[e.to].item)
+                    .collect();
+                !kids.is_empty() && kids.iter().all(|k| self.checked.contains(k))
+            }
+        }
+    }
+
+    fn titlebar(&self, window: &Window) -> impl IntoElement {
+        let controls = window.window_controls();
+        let control = |id: &'static str, area: WindowControlArea, glyph: &'static str| {
+            let close = area == WindowControlArea::Close;
+            div()
+                .id(id)
+                .w(px(30.))
+                .h(px(26.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .window_control_area(area)
+                .text_color(c(theme::INK_SOFT))
+                .hover(move |s| {
+                    if close {
+                        s.bg(c(theme::OLIVE))
+                    } else {
+                        s.bg(c(theme::STONE))
+                    }
+                })
+                .child(
+                    svg()
+                        .path(format!("icons/{glyph}.svg"))
+                        .size(px(14.))
+                        .text_color(c(theme::INK_SOFT))
+                        .when(close, |s| {
+                            s.group_hover("", |s| s.text_color(c(theme::PAPER)))
+                        }),
+                )
+        };
+        let project = self.selected.clone().unwrap_or_default();
+        div()
+            .id("titlebar")
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(c(theme::LINEN))
+            .border_b_1()
+            .border_color(c(theme::STONE))
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(cfg!(target_os = "macos"), |d| d.pl(px(80.)))
+                    .when(!cfg!(target_os = "macos"), |d| d.pl(px(16.)))
+                    .child(icon("zap", 16., theme::OLIVE))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("QuickDev"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(theme::INK_SOFT))
+                            .child(project),
+                    ),
+            )
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(
+                    div()
+                        .pr(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(controls.minimize, |d| {
+                            d.child(
+                                control("win-min", WindowControlArea::Min, "minus")
+                                    .on_click(|_, window, _| window.minimize_window()),
+                            )
+                        })
+                        .when(controls.maximize, |d| {
+                            d.child(
+                                control("win-max", WindowControlArea::Max, "maximize")
+                                    .on_click(|_, window, _| window.zoom_window()),
+                            )
+                        })
+                        .child(
+                            control("win-close", WindowControlArea::Close, "x")
+                                .on_click(|_, window, _| window.remove_window()),
+                        ),
+                )
+            })
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.snapshot.projects.iter().map(|p| {
             let name = p.status.name.clone();
             let active = self.selected.as_deref() == Some(name.as_str());
-            let dot = if p.status.is_healthy() {
-                theme::OK
-            } else {
-                theme::ERR
-            };
+            let healthy = p.status.is_healthy();
             div()
                 .id(SharedString::from(format!("project-{name}")))
-                .px_3()
-                .py_2()
-                .rounded_md()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(9.))
                 .cursor_pointer()
-                .when(active, |d| d.bg(c(theme::SELECT)))
-                .hover(|s| s.bg(c(theme::RAISED)))
+                .when(active, |d| d.bg(c(theme::SAGE)))
+                .when(!active, |d| d.hover(|s| s.bg(c(theme::SAND))))
                 .on_click(cx.listener({
                     let name = name.clone();
                     move |this, _, _, cx| {
@@ -605,84 +785,126 @@ impl QuickDevApp {
                 }))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().size_2().rounded_full().bg(c(dot)))
-                        .child(div().text_sm().truncate().child(name)),
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(c(if healthy { theme::HEALTHY } else { theme::ERR }))
+                        .when(!healthy, |d| d.shadow(ring(theme::INK, 1.))),
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(c(theme::DIM))
-                        .truncate()
-                        .child(quickdev::ui::tilde(&p.status.path)),
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(c(theme::INK_SOFT))
+                                .truncate()
+                                .child(summary(p)),
+                        ),
                 )
         });
 
+        let tool = |id: &'static str, glyph: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(56.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(c(theme::SAGE_LINE))
+                .bg(c(theme::PAPER))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::SAND)))
+                .child(icon(glyph, 16., theme::INK))
+                .child(label)
+        };
+
         div()
-            .w(px(260.))
+            .w(px(244.))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .bg(c(theme::PANEL))
+            .gap(px(14.))
+            .pt(px(16.))
+            .px(px(14.))
+            .pb(px(14.))
+            .bg(c(theme::LINEN))
             .border_r_1()
-            .border_color(c(theme::BORDER))
+            .border_color(c(theme::STONE))
+            .child(
+                button("add-project", Some("plus"), "Add project", Look::Primary)
+                    .w_full()
+                    .h(px(38.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let cwd = std::env::current_dir()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        this.form = Some(Form::add_project(&cwd));
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px(px(4.))
                     .flex()
-                    .items_center()
                     .justify_between()
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child("QuickDev"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(theme::DIM))
-                            .child(format!("{} projects", self.snapshot.projects.len())),
-                    ),
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(theme::INK_SOFT))
+                    .child("Projects")
+                    .child(self.snapshot.projects.len().to_string()),
             )
             .child(
                 div()
                     .id("project-list")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(4.))
+                    .when(self.snapshot.projects.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(4.))
+                                .text_size(px(12.))
+                                .text_color(c(theme::INK_SOFT))
+                                .child("No projects yet. Add a project directory to begin."),
+                        )
+                    })
                     .children(rows),
             )
             .child(
                 div()
-                    .p_3()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(c(theme::BORDER))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
-                            .gap_2()
-                            .child(primary("add-project", "Add project").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let cwd = std::env::current_dir()
-                                        .map(|p| p.to_string_lossy().to_string())
-                                        .unwrap_or_default();
-                                    this.form = Some(Form::add_project(&cwd));
-                                    cx.notify();
-                                },
-                            )))
-                            .child(button("prune", "Prune").on_click(cx.listener(
+                            .gap(px(8.))
+                            .child(tool("prune", "scissors", "Prune").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.run_prune();
                                     cx.notify();
                                 },
                             )))
-                            .child(button("doctor", "Doctor").on_click(cx.listener(
+                            .child(tool("doctor", "activity", "Doctor").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.run_doctor();
                                     cx.notify();
@@ -690,17 +912,31 @@ impl QuickDevApp {
                             ))),
                     )
                     .child(
-                        button(
-                            "emulator",
-                            format!(
+                        div()
+                            .id("emulator")
+                            .h(px(34.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(c(theme::SAGE_LINE))
+                            .bg(c(theme::PAPER))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(theme::SAND)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cycle_emulator();
+                                cx.notify();
+                            }))
+                            .child(icon("monitor", 16., theme::INK))
+                            .child(div().flex_1().child(format!(
                                 "Emulator: {}",
                                 self.snapshot.emulator.as_deref().unwrap_or("auto")
-                            ),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cycle_emulator();
-                            cx.notify();
-                        })),
+                            )))
+                            .child(icon("chevron-down", 14., theme::INK_SOFT)),
                     ),
             )
     }
@@ -710,17 +946,29 @@ impl QuickDevApp {
             return div()
                 .flex_1()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_color(c(theme::DIM))
-                .child("Select or add a project")
+                .gap(px(6.))
+                .bg(c(theme::LINEN))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No project selected"),
+                )
+                .child(
+                    div()
+                        .text_color(c(theme::INK_SOFT))
+                        .child("Pick a project on the left, or add one."),
+                )
                 .into_any_element();
         };
 
         let picked = self.checked.len();
         let can_launch = !self.busy && view.config.is_some();
         let launch_all = {
-            let b = primary("launch-all", "Launch all");
+            let b = button("launch-all", Some("play"), "Launch all", Look::Primary).h(px(36.));
             if can_launch {
                 b.on_click(cx.listener(|this, _, _, cx| this.run_launch(false, false, cx)))
             } else {
@@ -728,7 +976,13 @@ impl QuickDevApp {
             }
         };
         let launch_sel = {
-            let b = button("launch-sel", format!("Launch selected ({picked})"));
+            let b = button(
+                "launch-sel",
+                Some("check-square"),
+                format!("Launch selected ({picked})"),
+                Look::Secondary,
+            )
+            .h(px(36.));
             if can_launch && picked > 0 {
                 b.on_click(cx.listener(|this, _, _, cx| this.run_launch(true, false, cx)))
             } else {
@@ -736,7 +990,7 @@ impl QuickDevApp {
             }
         };
         let dry = {
-            let b = button("dry-run", "Dry run");
+            let b = button("dry-run", Some("flask"), "Dry run", Look::Secondary).h(px(36.));
             if can_launch {
                 b.on_click(cx.listener(|this, _, _, cx| {
                     let picked_only = !this.checked.is_empty();
@@ -747,114 +1001,160 @@ impl QuickDevApp {
             }
         };
 
-        let confirm_row = match self.confirm {
-            Some(Confirm::Deregister) => Some(("Deregister this project?", false)),
-            Some(Confirm::DeregisterDelete) => {
-                Some(("Deregister and delete .quickdev.toml?", true))
-            }
-            None => None,
-        };
-
         let header = div()
-            .px_5()
-            .py_3()
+            .pt(px(18.))
+            .px(px(28.))
+            .pb(px(14.))
             .flex()
-            .items_center()
+            .items_end()
             .justify_between()
-            .border_b_1()
-            .border_color(c(theme::BORDER))
+            .gap(px(16.))
             .child(
                 div()
                     .min_w_0()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
                             .child(view.status.name.clone()),
                     )
-                    .child(div().text_xs().text_color(c(theme::DIM)).truncate().child(
-                        match (&view.load_error, view.status.issue()) {
-                            (Some(e), _) => format!("config error: {e}"),
-                            (None, Some(issue)) => format!("{issue} · {}", view.status.path),
-                            (None, None) => quickdev::ui::tilde(&view.status.path),
-                        },
-                    )),
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(c(match (&view.load_error, view.status.issue()) {
+                                (None, None) => theme::INK_SOFT,
+                                _ => theme::INK,
+                            }))
+                            .child(icon("folder", 13., theme::INK_SOFT))
+                            .child(div().truncate().child(
+                                match (&view.load_error, view.status.issue()) {
+                                    (Some(e), _) => format!("Config error: {e}"),
+                                    (None, Some(issue)) => {
+                                        format!("{issue} · {}", view.status.path)
+                                    }
+                                    (None, None) => quickdev::ui::tilde(&view.status.path),
+                                },
+                            )),
+                    ),
             )
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .flex_none()
+                    .gap(px(8.))
                     .child(launch_all)
                     .child(launch_sel)
                     .child(dry)
-                    .child(button("validate", "Validate").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        button(
+                            "validate",
+                            Some("circle-check"),
+                            "Validate",
+                            Look::Secondary,
+                        )
+                        .h(px(36.))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.run_validate();
                             cx.notify();
-                        },
-                    ))),
+                        })),
+                    ),
             );
 
-        let tabs =
-            div()
-                .px_5()
-                .py_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.tab_button("tab-canvas", "Canvas", Tab::Canvas, cx))
-                        .child(self.tab_button("tab-items", "Items", Tab::Items, cx)),
-                )
-                .child(match confirm_row {
-                    Some((text, delete)) => div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_sm().text_color(c(theme::WARN)).child(text))
-                        .child(button("confirm-yes", "Confirm").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.deregister(delete);
-                                cx.notify();
-                            },
-                        )))
-                        .child(button("confirm-no", "Cancel").on_click(cx.listener(
-                            |this, _, _, cx| {
+        let actions = match self.confirm {
+            Some(confirm) => {
+                let delete = confirm == Confirm::DeregisterDelete;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(if delete {
+                                "Deregister and delete .quickdev.toml?"
+                            } else {
+                                "Remove this project from QuickDev?"
+                            }),
+                    )
+                    .child(
+                        button("confirm-no", None, "Cancel", Look::Secondary)
+                            .h(px(32.))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm = None;
                                 cx.notify();
-                            },
-                        ))),
-                    None => div()
-                        .flex()
-                        .gap_2()
-                        .child(button("add-terminal", "+ Terminal").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.form = Some(Form::add_terminal());
+                            })),
+                    )
+                    .when(!delete, |d| {
+                        d.child(
+                            button("confirm-delete", None, "Also delete config", Look::Danger)
+                                .h(px(32.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm = Some(Confirm::DeregisterDelete);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        button("confirm-yes", Some("trash"), "Deregister", Look::Danger)
+                            .h(px(32.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.deregister(delete);
                                 cx.notify();
-                            },
-                        )))
-                        .child(button("add-app", "+ App").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.form = Some(Form::add_app());
-                                cx.notify();
-                            },
-                        )))
-                        .child(button("deregister", "Deregister").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.confirm = Some(Confirm::Deregister);
-                                cx.notify();
-                            },
-                        )))
-                        .child(button("deregister-del", "Deregister + delete").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.confirm = Some(Confirm::DeregisterDelete);
-                                cx.notify();
-                            }),
-                        )),
-                });
+                            })),
+                    )
+            }
+            None => div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    button("add-terminal", Some("plus"), "Terminal", Look::Secondary)
+                        .h(px(32.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.form = Some(Form::add_terminal());
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("add-app", Some("plus"), "App", Look::Secondary)
+                        .h(px(32.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.form = Some(Form::add_app());
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("deregister", Some("trash"), "Deregister", Look::Danger)
+                        .h(px(32.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm = Some(Confirm::Deregister);
+                            cx.notify();
+                        })),
+                ),
+        };
+
+        let tabs = div()
+            .px(px(28.))
+            .pb(px(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .p(px(3.))
+                    .rounded(px(9.))
+                    .bg(c(theme::SAND))
+                    .child(self.tab_button("tab-canvas", "Canvas", Tab::Canvas, cx))
+                    .child(self.tab_button("tab-items", "Items", Tab::Items, cx)),
+            )
+            .child(actions);
 
         let body = if view.config.is_none() {
             div()
@@ -862,8 +1162,11 @@ impl QuickDevApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c(theme::DIM))
-                .child("No readable .quickdev.toml for this project. Use Prune or Deregister.")
+                .bg(c(theme::LINEN))
+                .border_t_1()
+                .border_color(c(theme::STONE))
+                .text_color(c(theme::INK_SOFT))
+                .child("No readable .quickdev.toml for this project. Prune or deregister it.")
                 .into_any_element()
         } else {
             match self.tab {
@@ -891,19 +1194,26 @@ impl QuickDevApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
-        button(id, label)
-            .when(active, |b| {
-                b.bg(c(theme::SELECT)).border_color(c(theme::ACCENT))
-            })
+        div()
+            .id(id)
+            .px(px(18.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .text_color(c(if active { theme::INK } else { theme::INK_SOFT }))
+            .when(active, |d| d.bg(c(theme::PAPER)).shadow(lift(0.25, 1., 2.)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
                 cx.notify();
             }))
+            .child(label)
     }
 
     fn canvas_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pan = self.pan;
-        let edges: Vec<((f32, f32), (f32, f32))> = self
+        let zoom = self.zoom;
+        let edges: Vec<EdgeLine> = self
             .graph
             .edges
             .iter()
@@ -911,40 +1221,47 @@ impl QuickDevApp {
                 (
                     self.graph.nodes[e.from].right_anchor(),
                     self.graph.nodes[e.to].left_anchor(),
+                    self.node_checked(e.to),
                 )
             })
             .collect();
 
         let nodes = self.graph.nodes.iter().enumerate().map(|(i, node)| {
-            let checked = match node.item {
-                Some(item) => self.checked.contains(&item),
-                None => {
-                    let kids: Vec<_> = self
-                        .graph
-                        .edges
-                        .iter()
-                        .filter(|e| e.from == i)
-                        .filter_map(|e| self.graph.nodes[e.to].item)
-                        .collect();
-                    !kids.is_empty() && kids.iter().all(|k| self.checked.contains(k))
-                }
+            let checked = self.node_checked(i);
+            let (glyph, chip, chip_fg) = kind_icon(node.kind);
+            let mono = matches!(node.kind, NodeKind::Terminal | NodeKind::App);
+            let subtitle = if mono {
+                self.mono_text(node.subtitle.clone())
+            } else {
+                div().child(node.subtitle.clone())
             };
-            let color = kind_color(node.kind);
             div()
                 .id(SharedString::from(format!("node-{i}")))
                 .absolute()
-                .left(px(node.x) + pan.x)
-                .top(px(node.y) + pan.y)
-                .w(px(NODE_W))
-                .h(px(NODE_H))
-                .px_3()
-                .py_2()
-                .rounded_lg()
+                .left(px(node.x * zoom) + pan.x)
+                .top(px(node.y * zoom) + pan.y)
+                .w(px(NODE_W * zoom))
+                .h(px(NODE_H * zoom))
+                .pl(px(10.))
+                .pr(px(14.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(12.))
                 .border_1()
-                .border_color(c(if checked { theme::ACCENT } else { theme::EDGE }))
-                .bg(c(if checked { theme::SELECT } else { theme::PANEL }))
+                .border_color(c(if checked {
+                    theme::OLIVE
+                } else {
+                    theme::SAGE_LINE
+                }))
+                .bg(c(if checked { theme::SAGE } else { theme::PAPER }))
+                .shadow(if checked {
+                    ring(theme::OLIVE, 1.5)
+                } else {
+                    lift(0.12, 1., 2.)
+                })
                 .cursor_pointer()
-                .hover(|s| s.border_color(c(color)))
+                .when(!checked, |d| d.hover(|s| s.border_color(c(theme::OLIVE))))
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -953,38 +1270,50 @@ impl QuickDevApp {
                 }))
                 .child(
                     div()
+                        .flex_none()
+                        .size(px(32.))
+                        .rounded(px(8.))
+                        .bg(c(chip))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap_2()
+                        .justify_center()
+                        .child(icon(glyph, 16., chip_fg)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(node.title.clone()),
                         )
                         .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(c(if checked { theme::ACCENT } else { color }))
-                                .child(if checked {
-                                    "SELECTED"
-                                } else {
-                                    kind_label(node.kind)
-                                }),
+                            subtitle
+                                .text_size(px(11.5))
+                                .text_color(c(if checked { theme::INK } else { theme::INK_SOFT }))
+                                .truncate(),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(c(theme::DIM))
-                        .truncate()
-                        .child(node.subtitle.clone()),
-                )
+                .when(checked, |d| d.child(icon("check", 16., theme::INK)))
         });
+
+        let zoom_button = |id: &'static str, glyph: &'static str| {
+            div()
+                .id(id)
+                .w(px(30.))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::SAND)))
+                .child(icon(glyph, 14., theme::INK))
+        };
 
         div()
             .id("canvas")
@@ -992,9 +1321,10 @@ impl QuickDevApp {
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .bg(c(theme::BG))
+            .bg(c(theme::LINEN))
             .border_t_1()
-            .border_color(c(theme::BORDER))
+            .border_b_1()
+            .border_color(c(theme::STONE))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, _| {
@@ -1024,21 +1354,45 @@ impl QuickDevApp {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        for ((sx, sy), (ex, ey)) in &edges {
-                            let a = point(
-                                bounds.origin.x + px(*sx) + pan.x,
-                                bounds.origin.y + px(*sy) + pan.y,
-                            );
-                            let b = point(
-                                bounds.origin.x + px(*ex) + pan.x,
-                                bounds.origin.y + px(*ey) + pan.y,
-                            );
-                            let (ax, ay, bx, by): (f32, f32, f32, f32) =
-                                (a.x.into(), a.y.into(), b.x.into(), b.y.into());
+                        let (ox, oy): (f32, f32) = (bounds.origin.x.into(), bounds.origin.y.into());
+                        let (w, h): (f32, f32) =
+                            (bounds.size.width.into(), bounds.size.height.into());
+                        let (px_, py_): (f32, f32) = (pan.x.into(), pan.y.into());
+                        let step = 32.0 * zoom;
+                        let line = |a: (f32, f32),
+                                    b: (f32, f32),
+                                    width: f32,
+                                    color: u32,
+                                    window: &mut Window| {
+                            let mut builder = PathBuilder::stroke(px(width));
+                            builder.move_to(point(px(a.0), px(a.1)));
+                            builder.line_to(point(px(b.0), px(b.1)));
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(path, c(color));
+                            }
+                        };
+                        let mut x = ox + px_.rem_euclid(step);
+                        while x < ox + w {
+                            line((x, oy), (x, oy + h), 1.0, theme::SAND, window);
+                            x += step;
+                        }
+                        let mut y = oy + py_.rem_euclid(step);
+                        while y < oy + h {
+                            line((ox, y), (ox + w, y), 1.0, theme::SAND, window);
+                            y += step;
+                        }
+                        let mut ordered = edges.clone();
+                        ordered.sort_by_key(|e| e.2);
+                        for ((sx, sy), (ex, ey), hot) in ordered {
+                            let ax = ox + sx * zoom + px_;
+                            let ay = oy + sy * zoom + py_;
+                            let bx = ox + ex * zoom + px_;
+                            let by = oy + ey * zoom + py_;
                             let mid = (ax + bx) / 2.0;
-                            let mut builder = PathBuilder::stroke(px(1.5));
-                            builder.move_to(a);
-                            const STEPS: usize = 24;
+                            let mut builder =
+                                PathBuilder::stroke(px(if hot { 2.25 } else { 1.75 }));
+                            builder.move_to(point(px(ax), px(ay)));
+                            const STEPS: usize = 28;
                             for step in 1..=STEPS {
                                 let t = step as f32 / STEPS as f32;
                                 let u = 1.0 - t;
@@ -1053,7 +1407,10 @@ impl QuickDevApp {
                                 builder.line_to(point(px(x), px(y)));
                             }
                             if let Ok(path) = builder.build() {
-                                window.paint_path(path, c(theme::EDGE));
+                                window.paint_path(
+                                    path,
+                                    c(if hot { theme::OLIVE } else { theme::EDGE }),
+                                );
                             }
                         }
                     },
@@ -1065,19 +1422,46 @@ impl QuickDevApp {
             .child(
                 div()
                     .absolute()
-                    .right_3()
-                    .bottom_3()
+                    .right(px(20.))
+                    .bottom(px(14.))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(c(theme::SAGE_LINE))
+                    .bg(c(theme::PAPER))
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(zoom_button("zoom-out", "minus").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.zoom = ((this.zoom - 0.1) * 10.0).round() / 10.0;
+                            this.zoom = this.zoom.max(0.6);
+                            cx.notify();
+                        },
+                    )))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(c(theme::DIM))
-                            .child("Drag to pan · click nodes to select what to launch"),
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(c(theme::STONE))
+                            .text_size(px(11.5))
+                            .text_color(c(theme::INK_SOFT))
+                            .child(format!("{:.0}%", self.zoom * 100.0)),
                     )
-                    .child(button("reset-view", "Reset view").on_click(cx.listener(
+                    .child(zoom_button("zoom-in", "plus").on_click(cx.listener(
                         |this, _, _, cx| {
+                            this.zoom = ((this.zoom + 0.1) * 10.0).round() / 10.0;
+                            this.zoom = this.zoom.min(1.4);
+                            cx.notify();
+                        },
+                    )))
+                    .child(zoom_button("zoom-fit", "fit").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.zoom = 1.0;
                             this.pan = point(px(0.), px(0.));
                             cx.notify();
                         },
@@ -1087,50 +1471,8 @@ impl QuickDevApp {
 
     fn items_view(&self, view: &ProjectView, cx: &mut Context<Self>) -> impl IntoElement {
         let config = view.config.as_ref().expect("checked by caller");
-        let row = |id: String,
-                   item: ItemRef,
-                   tag: &'static str,
-                   color: u32,
-                   title: String,
-                   detail: String,
-                   cx: &mut Context<Self>| {
-            let on = self.checked.contains(&item);
-            div()
-                .id(SharedString::from(id))
-                .px_3()
-                .py_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::RAISED)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle(item);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .size_4()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(c(if on { theme::ACCENT } else { theme::CONTROL }))
-                        .when(on, |d| d.bg(c(theme::ACCENT))),
-                )
-                .child(div().w(px(80.)).text_xs().text_color(c(color)).child(tag))
-                .child(div().w(px(180.)).text_sm().truncate().child(title))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(c(theme::DIM))
-                        .truncate()
-                        .child(detail),
-                )
-        };
-
-        let terminals: Vec<_> = config
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let entries = config
             .terminals
             .iter()
             .enumerate()
@@ -1141,38 +1483,87 @@ impl QuickDevApp {
                     (None, Some(e)) => format!("{} · {e}", t.path),
                     (None, None) => t.path.clone(),
                 };
-                row(
-                    format!("t-{i}"),
+                (
                     ItemRef::Terminal(i),
-                    "TERMINAL",
-                    theme::OK,
+                    NodeKind::Terminal,
                     t.name.clone(),
                     detail,
-                    cx,
                 )
             })
-            .collect();
-        let apps: Vec<_> = config
-            .applications
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
+            .chain(config.applications.iter().enumerate().map(|(i, a)| {
                 let detail = match &a.args {
                     Some(args) if !args.is_empty() => format!("{} {}", a.path, args.join(" ")),
                     _ => a.path.clone(),
                 };
-                row(
-                    format!("a-{i}"),
-                    ItemRef::App(i),
-                    "APP",
-                    theme::WARN,
-                    a.name.clone(),
-                    detail,
-                    cx,
-                )
-            })
-            .collect();
-        let empty = terminals.is_empty() && apps.is_empty();
+                (ItemRef::App(i), NodeKind::App, a.name.clone(), detail)
+            }));
+        for (item, kind, title, detail) in entries {
+            let on = self.checked.contains(&item);
+            let (glyph, chip, chip_fg) = kind_icon(kind);
+            let id = match item {
+                ItemRef::Terminal(i) => format!("t-{i}"),
+                ItemRef::App(i) => format!("a-{i}"),
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(id))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(c(theme::SAGE)))
+                    .when(!on, |d| d.hover(|s| s.bg(c(theme::SAND))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle(item);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(18.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(c(if on { theme::OLIVE } else { theme::CONTROL }))
+                            .bg(c(if on { theme::OLIVE } else { theme::PAPER }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| d.child(icon("check", 12., theme::PAPER))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(28.))
+                            .rounded(px(7.))
+                            .bg(c(chip))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(glyph, 14., chip_fg)),
+                    )
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        self.mono_text(detail)
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(c(if on { theme::INK } else { theme::INK_SOFT }))
+                            .truncate(),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let empty = rows.is_empty();
         let picked = self.checked.len();
 
         div()
@@ -1180,175 +1571,274 @@ impl QuickDevApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .bg(c(theme::LINEN))
             .border_t_1()
-            .border_color(c(theme::BORDER))
-            .p_3()
+            .border_b_1()
+            .border_color(c(theme::STONE))
+            .px(px(20.))
+            .py(px(12.))
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(2.))
             .when(empty, |d| {
                 d.child(
                     div()
-                        .p_4()
-                        .text_color(c(theme::DIM))
-                        .child("Nothing configured yet. Use + Terminal or + App."),
+                        .p(px(16.))
+                        .text_color(c(theme::INK_SOFT))
+                        .child("Nothing configured yet. Add a terminal or an app above."),
                 )
             })
-            .children(terminals)
-            .children(apps)
+            .children(rows)
             .when(picked > 0, |d| {
                 d.child(
-                    div().p_3().child(
-                        button("remove-checked", format!("Remove selected ({picked})"))
-                            .text_color(c(theme::ERR))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.remove_checked();
-                                cx.notify();
-                            })),
+                    div().pt(px(10.)).child(
+                        button(
+                            "remove-checked",
+                            Some("trash"),
+                            format!("Remove selected ({picked})"),
+                            Look::Danger,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remove_checked();
+                            cx.notify();
+                        })),
                     ),
                 )
             })
     }
 
     fn log_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.log.iter().rev().take(60).collect::<Vec<_>>();
+        let total = self.log.len();
+        let warnings = self.log.iter().filter(|l| l.level == Level::Warn).count();
+        let errors = self.log.iter().filter(|l| l.level == Level::Err).count();
+        let filter = self.log_filter;
+        let chip =
+            |id: &'static str, label: String, value: Option<Level>, cx: &mut Context<Self>| {
+                let on = filter == value;
+                div()
+                    .id(id)
+                    .h(px(22.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(11.))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .bg(c(if on { theme::INK } else { theme::SAND }))
+                    .text_color(c(if on { theme::PAPER } else { theme::INK }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.log_filter = value;
+                        cx.notify();
+                    }))
+                    .child(label)
+            };
+        let lines = self
+            .log
+            .iter()
+            .rev()
+            .filter(|l| filter.is_none_or(|f| f == l.level))
+            .take(80)
+            .enumerate()
+            .map(|(i, l)| {
+                let (label, bg) = level_badge(l.level);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .py(px(2.))
+                    .when(i > 0, |d| d.border_t_1().border_color(c(theme::SAND)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(46.))
+                            .h(px(18.))
+                            .rounded(px(5.))
+                            .bg(c(bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .child(label),
+                    )
+                    .child(
+                        self.mono_text(l.text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .truncate(),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let text_action = |id: &'static str, glyph: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .text_color(c(theme::INK_SOFT))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(theme::SAND)))
+                .child(icon(glyph, 13., theme::INK_SOFT))
+                .child(label)
+        };
+
         div()
-            .h(px(170.))
+            .h(px(198.))
             .flex_none()
             .flex()
             .flex_col()
-            .bg(c(theme::PANEL))
-            .border_t_1()
-            .border_color(c(theme::BORDER))
+            .bg(c(theme::PAPER))
             .child(
                 div()
-                    .px_4()
-                    .py_1()
+                    .h(px(38.))
+                    .px(px(28.))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(10.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.busy {
+                        "Activity · working…"
+                    } else {
+                        "Activity"
+                    }))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(c(theme::DIM))
-                            .child(if self.busy {
-                                "ACTIVITY · working…"
-                            } else {
-                                "ACTIVITY"
-                            }),
-                    )
-                    .child(
-                        div()
+                            .ml(px(8.))
                             .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .id("copy-log")
-                                    .text_xs()
-                                    .text_color(c(theme::DIM))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_log(cx)))
-                                    .child("copy"),
-                            )
-                            .child(
-                                div()
-                                    .id("clear-log")
-                                    .text_xs()
-                                    .text_color(c(theme::DIM))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.log.clear();
-                                        cx.notify();
-                                    }))
-                                    .child("clear"),
-                            ),
-                    ),
+                            .gap(px(6.))
+                            .child(chip("log-all", format!("All {total}"), None, cx))
+                            .child(chip(
+                                "log-warn",
+                                format!("Warnings {warnings}"),
+                                Some(Level::Warn),
+                                cx,
+                            ))
+                            .child(chip(
+                                "log-err",
+                                format!("Errors {errors}"),
+                                Some(Level::Err),
+                                cx,
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        text_action("copy-log", "copy", "Copy")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_log(cx))),
+                    )
+                    .child(text_action("clear-log", "x", "Clear").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.log.clear();
+                            cx.notify();
+                        },
+                    ))),
             )
             .child(
                 div()
                     .id("log")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .px_4()
-                    .pb_2()
+                    .px(px(28.))
+                    .pb(px(8.))
                     .flex()
                     .flex_col()
-                    .children(lines.into_iter().map(|l| {
-                        let color = match l.level {
-                            Level::Info => theme::DIM,
-                            Level::Ok => theme::OK,
-                            Level::Warn => theme::WARN,
-                            Level::Err => theme::ERR,
-                        };
-                        div().text_xs().text_color(c(color)).child(l.text.clone())
-                    })),
+                    .when(lines.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(theme::INK_SOFT))
+                                .child(
+                                    "Nothing here yet. Launches, checks and errors show up here.",
+                                ),
+                        )
+                    })
+                    .children(lines),
             )
     }
 
     fn form_overlay(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
-        let fields =
-            form.fields.iter().enumerate().map(|(i, f)| {
-                let active = i == form.active;
-                let value = if f.value.is_empty() {
-                    div().text_color(c(theme::DIM)).child(f.hint)
-                } else {
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .child(div().truncate().child(f.value.clone()))
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .ml_px()
-                                    .w(px(1.5))
-                                    .h(px(16.))
-                                    .bg(c(theme::ACCENT)),
-                            )
-                        })
-                };
+        let fields = form.fields.iter().enumerate().map(|(i, f)| {
+            let active = i == form.active;
+            let value = if f.value.is_empty() {
+                div().text_color(c(theme::INK_SOFT)).child(f.hint)
+            } else {
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(c(theme::DIM)).child(f.label))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("field-{i}")))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(c(if active {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::CONTROL
-                                    }))
-                                    .bg(c(theme::BG))
-                                    .text_sm()
-                                    .cursor_text()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(form) = this.form.as_mut() {
-                                            form.active = i;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(value),
+                    .items_center()
+                    .min_w_0()
+                    .child(div().truncate().child(f.value.clone()))
+                    .when(active, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .ml_px()
+                                .w(px(1.5))
+                                .h(px(16.))
+                                .bg(c(theme::OLIVE)),
+                        )
+                    })
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(f.label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("field-{i}")))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.))
+                                .px(px(12.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(c(if active { theme::OLIVE } else { theme::CONTROL }))
+                                .when(active, |d| d.shadow(ring(theme::SAGE, 2.)))
+                                .bg(c(theme::PAPER))
+                                .cursor_text()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.active = i;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(value),
+                        )
+                        .when(f.browse.is_some(), |d| {
+                            d.child(
+                                button(
+                                    format!("browse-{i}"),
+                                    Some("folder-open"),
+                                    "Browse…",
+                                    Look::Secondary,
+                                )
+                                .h(px(36.))
+                                .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
                             )
-                            .when(f.browse.is_some(), |d| {
-                                d.child(button(format!("browse-{i}"), "Browse…").on_click(
-                                    cx.listener(move |this, _, _, cx| this.browse(i, cx)),
-                                ))
-                            }),
-                    )
-            });
+                        }),
+                )
+        });
+
+        let save_label = match form.kind {
+            FormKind::Project => "Register",
+            FormKind::Terminal | FormKind::App => "Add",
+        };
 
         div()
             .absolute()
@@ -1356,53 +1846,54 @@ impl QuickDevApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c(theme::BG).opacity(0.8))
+            .bg(alpha(theme::INK, 0.55))
             .child(
                 div()
                     .w(px(560.))
-                    .p_5()
+                    .p(px(26.))
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(c(theme::BORDER))
-                    .bg(c(theme::PANEL))
+                    .gap(px(16.))
+                    .rounded(px(14.))
+                    .bg(c(theme::PAPER))
+                    .shadow(lift(0.4, 24., 48.))
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
                             .child(form.title),
                     )
                     .children(fields)
                     .child(
                         div()
-                            .pt_2()
+                            .pt(px(4.))
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(c(theme::DIM))
+                                    .text_size(px(12.))
+                                    .text_color(c(theme::INK_SOFT))
                                     .child("Tab next field · Enter save · Esc cancel"),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .gap_2()
-                                    .child(button("form-cancel", "Cancel").on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.form = None;
-                                            cx.notify();
-                                        },
-                                    )))
-                                    .child(primary("form-save", "Save").on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.submit_form();
-                                            cx.notify();
-                                        },
-                                    ))),
+                                    .gap(px(8.))
+                                    .child(
+                                        button("form-cancel", None, "Cancel", Look::Secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.form = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        button("form-save", None, save_label, Look::Primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_form();
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     ),
             )
@@ -1450,118 +1941,4 @@ impl QuickDevApp {
         })
         .detach();
     }
-
-    fn titlebar(&self, window: &Window) -> impl IntoElement {
-        let controls = window.window_controls();
-        let control = |id: &'static str, area: WindowControlArea, glyph: AnyElement| {
-            div()
-                .id(id)
-                .w(px(40.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .window_control_area(area)
-                .hover(move |s| {
-                    s.bg(c(if area == WindowControlArea::Close {
-                        theme::ERR
-                    } else {
-                        theme::SELECT
-                    }))
-                })
-                .child(glyph)
-        };
-        let line = |from: (f32, f32), to: (f32, f32)| (from, to);
-        div()
-            .id("titlebar")
-            .h(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(c(theme::PANEL))
-            .border_b_1()
-            .border_color(c(theme::BORDER))
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
-                if ev.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(
-                div()
-                    .when(cfg!(target_os = "macos"), |d| d.pl(px(80.)))
-                    .when(!cfg!(target_os = "macos"), |d| d.pl_4())
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c(theme::DIM))
-                    .child("QuickDev"),
-            )
-            .when(!cfg!(target_os = "macos"), |d| {
-                d.child(
-                    div()
-                        .h_full()
-                        .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when(controls.minimize, |d| {
-                            d.child(
-                                control(
-                                    "win-min",
-                                    WindowControlArea::Min,
-                                    glyph(vec![line((0., 5.), (10., 5.))]),
-                                )
-                                .on_click(|_, window, _| window.minimize_window()),
-                            )
-                        })
-                        .when(controls.maximize, |d| {
-                            d.child(
-                                control(
-                                    "win-max",
-                                    WindowControlArea::Max,
-                                    glyph(vec![
-                                        line((0., 0.), (10., 0.)),
-                                        line((10., 0.), (10., 10.)),
-                                        line((10., 10.), (0., 10.)),
-                                        line((0., 10.), (0., 0.)),
-                                    ]),
-                                )
-                                .on_click(|_, window, _| window.zoom_window()),
-                            )
-                        })
-                        .child(
-                            control(
-                                "win-close",
-                                WindowControlArea::Close,
-                                glyph(vec![line((0., 0.), (10., 10.)), line((10., 0.), (0., 10.))]),
-                            )
-                            .on_click(|_, window, _| window.remove_window()),
-                        ),
-                )
-            })
-    }
-}
-
-/// A 10×10 line icon for the window controls, drawn so it matches the UI's
-/// stroke weight on every platform.
-fn glyph(lines: Vec<((f32, f32), (f32, f32))>) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            for ((x1, y1), (x2, y2)) in &lines {
-                let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-                let mut builder = PathBuilder::stroke(px(1.2));
-                builder.move_to(at(*x1, *y1));
-                builder.line_to(at(*x2, *y2));
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, c(theme::TEXT));
-                }
-            }
-        },
-    )
-    .w(px(10.))
-    .h(px(10.))
-    .into_any_element()
 }
