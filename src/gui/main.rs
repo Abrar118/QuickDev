@@ -20,6 +20,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: true,
+                app_id: Some("quickdev-gui".to_string()),
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| app::QuickDevApp::new(global_path, window, cx)),
