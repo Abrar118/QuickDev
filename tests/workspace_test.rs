@@ -223,8 +223,9 @@ fn init_requires_an_absolute_path_and_normalises_it() {
 
     let spelled = p.join(".").join("");
     init_project(&global, &spelled, None).unwrap();
-    let index = std::fs::read_to_string(&global).unwrap();
-    assert!(index.contains(&*p.to_string_lossy().replace('\\', "\\\\")));
+    let registered = quickdev::config::load_global_config(&global).unwrap();
+    assert_eq!(registered.projects.len(), 1);
+    assert_eq!(registered.projects[0].path, p.to_string_lossy());
     // Same folder, different spelling: already registered.
     assert!(init_project(&global, &p, None).is_err());
 }
