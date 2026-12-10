@@ -367,12 +367,8 @@ impl QuickDevApp {
         self.reload();
     }
 
-    fn edit_checked(&mut self) {
+    fn edit_item(&mut self, item: ItemRef) {
         let Some(config) = self.current().and_then(|v| v.config.clone()) else {
-            return;
-        };
-        let mut checked = self.checked.iter().copied();
-        let (Some(item), None) = (checked.next(), checked.next()) else {
             return;
         };
         self.form = match item {
@@ -1539,7 +1535,7 @@ impl QuickDevApp {
             };
             rows.push(
                 div()
-                    .id(SharedString::from(id))
+                    .id(SharedString::from(id.clone()))
                     .px(px(12.))
                     .py(px(8.))
                     .flex()
@@ -1593,6 +1589,25 @@ impl QuickDevApp {
                             .text_color(c(if on { theme::INK } else { theme::INK_SOFT }))
                             .truncate(),
                     )
+                    .child(
+                        div()
+                            .flex_none()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                button(
+                                    SharedString::from(format!("edit-{id}")),
+                                    Some("code"),
+                                    "Edit",
+                                    Look::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.edit_item(item);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
                     .into_any_element(),
             );
         }
@@ -1622,22 +1637,6 @@ impl QuickDevApp {
                 )
             })
             .children(rows)
-            .when(picked == 1, |d| {
-                d.child(
-                    div().pt(px(10.)).child(
-                        button(
-                            "edit-checked",
-                            Some("code"),
-                            "Edit selected",
-                            Look::Secondary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.edit_checked();
-                            cx.notify();
-                        })),
-                    ),
-                )
-            })
             .when(picked > 0, |d| {
                 d.child(
                     div().pt(px(10.)).child(
