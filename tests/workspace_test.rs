@@ -89,9 +89,12 @@ fn add_and_remove_items_enforce_cli_rules() {
     )
     .unwrap();
 
-    assert_eq!(remove_item(&cfg, ItemRef::Terminal(0)).unwrap(), "api");
-    assert_eq!(remove_item(&cfg, ItemRef::App(0)).unwrap(), "Code");
-    assert!(remove_item(&cfg, ItemRef::App(0)).is_err());
+    assert_eq!(
+        remove_item(&cfg, ItemRef::Terminal(0), "api").unwrap(),
+        "api"
+    );
+    assert_eq!(remove_item(&cfg, ItemRef::App(0), "Code").unwrap(), "Code");
+    assert!(remove_item(&cfg, ItemRef::App(0), "Code").is_err());
 }
 
 #[test]
@@ -186,4 +189,42 @@ fn unreadable_project_config_surfaces_a_load_error() {
     assert!(snap.projects[0].config.is_none());
     assert!(snap.projects[0].load_error.is_some());
     assert!(validate(&snap.projects[0]).is_none());
+}
+
+#[test]
+fn remove_refuses_an_item_that_moved_on_disk() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "shifted");
+    init_project(&global, &p, None).unwrap();
+    let cfg = p.join(".quickdev.toml");
+    add_terminal(&cfg, &p, term("web", ".")).unwrap();
+    add_terminal(&cfg, &p, term("api", ".")).unwrap();
+
+    // The UI saw "web" at index 0, but the file now has "api" there.
+    remove_item(&cfg, ItemRef::Terminal(0), "web").unwrap();
+    assert!(remove_item(&cfg, ItemRef::Terminal(0), "web")
+        .unwrap_err()
+        .contains("changed on disk"));
+    assert_eq!(
+        remove_item(&cfg, ItemRef::Terminal(0), "api").unwrap(),
+        "api"
+    );
+}
+
+#[test]
+fn init_requires_an_absolute_path_and_normalises_it() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "norm");
+    assert!(
+        init_project(&global, std::path::Path::new("relative/dir"), None)
+            .unwrap_err()
+            .contains("not an absolute path")
+    );
+
+    let spelled = p.join(".").join("");
+    init_project(&global, &spelled, None).unwrap();
+    let index = std::fs::read_to_string(&global).unwrap();
+    assert!(index.contains(&*p.to_string_lossy().replace('\\', "\\\\")));
+    // Same folder, different spelling: already registered.
+    assert!(init_project(&global, &p, None).is_err());
 }

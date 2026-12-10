@@ -346,8 +346,16 @@ impl QuickDevApp {
             ItemRef::Terminal(n) => (0, usize::MAX - n),
             ItemRef::App(n) => (1, usize::MAX - n),
         });
+        let Some(config) = view.config.as_ref() else {
+            return;
+        };
         for item in items {
-            match workspace::remove_item(&view.config_path(), item) {
+            let expected = match item {
+                ItemRef::Terminal(i) => config.terminals.get(i).map(|t| t.name.as_str()),
+                ItemRef::App(i) => config.applications.get(i).map(|a| a.name.as_str()),
+            }
+            .unwrap_or_default();
+            match workspace::remove_item(&view.config_path(), item, expected) {
                 Ok(name) => self.say(Level::Ok, format!("Removed {name}")),
                 Err(e) => {
                     self.fail(e);
@@ -646,6 +654,9 @@ impl QuickDevApp {
 
     fn titlebar(&self, window: &Window) -> impl IntoElement {
         let controls = window.window_controls();
+        // On Windows the control areas map to native caption buttons, which act on
+        // their own; a click handler as well would toggle maximise twice.
+        let native_controls = cfg!(target_os = "windows");
         let control = |id: &'static str, area: WindowControlArea, glyph: &'static str| {
             let close = area == WindowControlArea::Close;
             div()
@@ -688,12 +699,19 @@ impl QuickDevApp {
             .border_b_1()
             .border_color(c(theme::STONE))
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
-                if ev.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
+            // Windows handles drag and double-click natively through the
+            // `Drag` hit-test area; handling them here too would maximise twice.
+            .when(!cfg!(target_os = "windows"), |d| {
+                d.on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
+                    if ev.click_count != 2 {
+                        window.start_window_move();
+                    } else if cfg!(target_os = "macos") {
+                        // Honours the system "double-click a title bar" setting.
+                        window.titlebar_double_click();
+                    } else {
+                        window.zoom_window();
+                    }
+                })
             })
             .child(
                 div()
@@ -722,18 +740,24 @@ impl QuickDevApp {
                         .when(controls.minimize, |d| {
                             d.child(
                                 control("win-min", WindowControlArea::Min, "minus")
-                                    .on_click(|_, window, _| window.minimize_window()),
+                                    .when(!native_controls, |b| {
+                                        b.on_click(|_, window, _| window.minimize_window())
+                                    }),
                             )
                         })
                         .when(controls.maximize, |d| {
                             d.child(
                                 control("win-max", WindowControlArea::Max, "maximize")
-                                    .on_click(|_, window, _| window.zoom_window()),
+                                    .when(!native_controls, |b| {
+                                        b.on_click(|_, window, _| window.zoom_window())
+                                    }),
                             )
                         })
                         .child(
                             control("win-close", WindowControlArea::Close, "x")
-                                .on_click(|_, window, _| window.remove_window()),
+                                .when(!native_controls, |b| {
+                                    b.on_click(|_, window, _| window.remove_window())
+                                }),
                         ),
                 )
             })

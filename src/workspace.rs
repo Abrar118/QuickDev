@@ -74,6 +74,15 @@ pub fn load_snapshot(global_path: &Path) -> Result<Snapshot, String> {
 /// Registers `dir` as a project, like `quickdev init [--from template]`.
 /// Returns the registered name.
 pub fn init_project(global_path: &Path, dir: &Path, from: Option<&str>) -> Result<String, String> {
+    // The CLI registers its absolute working directory. A relative path here
+    // would resolve against wherever the GUI was started, so require an
+    // absolute one, and drop `.` parts and trailing separators so the same
+    // folder is never registered twice under different spellings.
+    if !dir.is_absolute() {
+        return Err(format!("{} is not an absolute path", dir.display()));
+    }
+    let dir: PathBuf = dir.components().collect();
+    let dir = dir.as_path();
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }
@@ -149,12 +158,23 @@ pub fn add_app(config_path: &Path, entry: AppEntry) -> Result<(), String> {
     save_project_config(config_path, &config)
 }
 
-pub fn remove_item(config_path: &Path, item: ItemRef) -> Result<String, String> {
+/// Removes the item at `item`, but only if it is still named `expected`: the
+/// index comes from the config the UI loaded earlier, and the file may have
+/// been edited since, shifting a different entry into that position.
+pub fn remove_item(config_path: &Path, item: ItemRef, expected: &str) -> Result<String, String> {
     let mut config = load_project_config(config_path)?;
+    let still_there = match item {
+        ItemRef::Terminal(i) => config.terminals.get(i).map(|t| t.name == expected),
+        ItemRef::App(i) => config.applications.get(i).map(|a| a.name == expected),
+    };
+    if still_there != Some(true) {
+        return Err(format!(
+            "'{expected}' changed on disk; reload the project and try again"
+        ));
+    }
     let name = match item {
-        ItemRef::Terminal(i) if i < config.terminals.len() => config.terminals.remove(i).name,
-        ItemRef::App(i) if i < config.applications.len() => config.applications.remove(i).name,
-        _ => return Err("item no longer exists; reload the project".to_string()),
+        ItemRef::Terminal(i) => config.terminals.remove(i).name,
+        ItemRef::App(i) => config.applications.remove(i).name,
     };
     save_project_config(config_path, &config)?;
     Ok(name)

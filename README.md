@@ -117,7 +117,7 @@ quickdev-gui
 
 ![QuickDev desktop UI: project list, node canvas of terminals and apps, and activity log](assets/screenshots/canvas.png)
 
-On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
+Building the desktop UI needs Rust 1.100 or newer (`rustup update stable`); the CLI alone still builds on 1.85. On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
 
 To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to `~/.local/share/icons/hicolor/scalable/apps/quickdev.svg` and `packaging/linux/quickdev-gui.desktop` to `~/.local/share/applications/`, then run `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor` so a stale icon cache does not hide the icon.
 
