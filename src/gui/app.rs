@@ -175,17 +175,7 @@ impl QuickDevApp {
     }
 
     fn toggle_node(&mut self, index: usize) {
-        let node = &self.graph.nodes[index];
-        let targets: Vec<ItemRef> = match node.item {
-            Some(item) => vec![item],
-            None => self
-                .graph
-                .edges
-                .iter()
-                .filter(|e| e.from == index)
-                .filter_map(|e| self.graph.nodes[e.to].item)
-                .collect(),
-        };
+        let targets = self.graph.items_under(index);
         if targets.is_empty() {
             return;
         }
@@ -650,19 +640,8 @@ impl QuickDevApp {
     }
 
     fn node_checked(&self, index: usize) -> bool {
-        match self.graph.nodes[index].item {
-            Some(item) => self.checked.contains(&item),
-            None => {
-                let kids: Vec<_> = self
-                    .graph
-                    .edges
-                    .iter()
-                    .filter(|e| e.from == index)
-                    .filter_map(|e| self.graph.nodes[e.to].item)
-                    .collect();
-                !kids.is_empty() && kids.iter().all(|k| self.checked.contains(k))
-            }
-        }
+        let items = self.graph.items_under(index);
+        !items.is_empty() && items.iter().all(|i| self.checked.contains(i))
     }
 
     fn titlebar(&self, window: &Window) -> impl IntoElement {

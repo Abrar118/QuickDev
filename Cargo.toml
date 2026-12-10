@@ -10,7 +10,13 @@ keywords = ["cli", "terminal", "launcher", "developer-tools", "productivity"]
 categories = ["command-line-utilities", "development-tools"]
 rust-version = "1.85"
 # Release/packaging tooling and internal docs — not part of the published source crate.
-exclude = ["packaging/", ".github/", "CLAUDE.md", "AGENTS.md"]
+exclude = [
+    "packaging/",
+    ".github/",
+    "assets/screenshots/",
+    "CLAUDE.md",
+    "AGENTS.md",
+]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

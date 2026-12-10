@@ -66,6 +66,20 @@ impl Graph {
     pub fn hit(&self, px: f32, py: f32) -> Option<usize> {
         self.nodes.iter().rposition(|n| n.contains(px, py))
     }
+
+    /// Every launchable item at or below `index`: the item itself for a
+    /// terminal or app node, all items in its subtree for a project or directory.
+    pub fn items_under(&self, index: usize) -> Vec<ItemRef> {
+        let mut items = Vec::new();
+        let mut stack = vec![index];
+        while let Some(i) = stack.pop() {
+            if let Some(item) = self.nodes[i].item {
+                items.push(item);
+            }
+            stack.extend(self.edges.iter().filter(|e| e.from == i).map(|e| e.to));
+        }
+        items
+    }
 }
 
 fn dir_key(path: &str) -> String {

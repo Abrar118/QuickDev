@@ -112,3 +112,21 @@ fn hit_testing_returns_the_item_under_the_point() {
     assert_eq!(g.nodes[hit].item, Some(ItemRef::Terminal(0)));
     assert_eq!(g.hit(-50.0, -50.0), None);
 }
+
+#[test]
+fn items_under_a_parent_cover_its_whole_subtree() {
+    let g = build(&config(
+        vec![term("api", ".", None), term("web", "web", None)],
+        vec![app("Code")],
+    ));
+    let mut all = g.items_under(0);
+    all.sort_by_key(|i| format!("{i:?}"));
+    assert_eq!(
+        all,
+        vec![ItemRef::App(0), ItemRef::Terminal(0), ItemRef::Terminal(1)]
+    );
+    let web_dir = g.nodes.iter().position(|n| n.title == "web").unwrap();
+    assert_eq!(g.items_under(web_dir), vec![ItemRef::Terminal(1)]);
+    let code = g.nodes.iter().position(|n| n.title == "Code").unwrap();
+    assert_eq!(g.items_under(code), vec![ItemRef::App(0)]);
+}
