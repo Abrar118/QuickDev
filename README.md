@@ -1,3 +1,11 @@
+<p align="center">
+  <img src="assets/icon.svg" width="96" alt="QuickDev app icon">
+</p>
+
+<p align="center">
+  <img src="assets/logo.svg" width="380" alt="QuickDev logo">
+</p>
+
 # QuickDev
 
 [![crates.io](https://img.shields.io/crates/v/quickdev?logo=rust)](https://crates.io/crates/quickdev)
@@ -97,6 +105,30 @@ choco install fzf
 ```bash
 quickdev --help
 ```
+
+### Optional: Desktop UI
+
+A [GPUI](https://www.gpui.rs) desktop app ships alongside the CLI. It reads and writes the same `.quickdev.toml` files and global index, so the two can be used interchangeably. It is opt-in so the default install stays light:
+
+```bash
+cargo install quickdev --features gui   # installs the `quickdev-gui` binary
+quickdev-gui
+```
+
+![QuickDev desktop UI: project list, node canvas of terminals and apps, and activity log](assets/screenshots/canvas.png)
+
+Building the desktop UI needs Rust 1.100 or newer (`rustup update stable`); the CLI alone still builds on 1.85. On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
+
+To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to `~/.local/share/icons/hicolor/scalable/apps/quickdev.svg` and `packaging/linux/quickdev-gui.desktop` to `~/.local/share/applications/`, then run `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor` so a stale icon cache does not hide the icon.
+
+- **Path pickers**: Browse buttons open the system file dialog for project, terminal and app paths
+- **Projects sidebar**: recent-first, with health dots; add, deregister (optionally deleting the config), prune, and a Doctor check
+- **Canvas**: per project, a node-and-edge graph of project → working directory → terminals, and project → apps. Terminals sharing a directory share a node. Drag to pan; click nodes to pick what to launch
+- **Items**: checklist of terminals and apps; add, edit (tick one, then Edit selected) or remove them
+- **Launch**: all, selected, or dry run, with per-item results in the activity log
+- **Validate** and the global **emulator** setting (click to cycle)
+
+`quickdev capture` and `quickdev edit` (raw TOML in your editor) remain CLI-only; the UI edits terminals and apps through forms.
 
 ### Optional: Enable shell completion
 

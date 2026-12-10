@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=QuickDev
+Comment=Launch project terminals and apps
+Exec=quickdev-gui
+Icon=quickdev
+Terminal=false
+Categories=Development;
+StartupWMClass=quickdev-gui
