@@ -221,8 +221,12 @@ impl QuickDevApp {
                         for r in &results {
                             let detail = r.detail.clone().unwrap_or_default();
                             match &r.error {
-                                None => app.say(Level::Ok, format!("  ✓ {} {detail}", r.label)),
-                                Some(e) => app.say(Level::Err, format!("  ✗ {}: {e}", r.label)),
+                                None => {
+                                    app.say(Level::Ok, format!("  done    {} {detail}", r.label))
+                                }
+                                Some(e) => {
+                                    app.say(Level::Err, format!("  failed  {}: {e}", r.label))
+                                }
                             }
                         }
                         if !dry_run {
@@ -506,7 +510,14 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Statef
 }
 
 fn primary(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
-    styled_button(id, label, theme::ACCENT, theme::ACCENT, theme::BG, 0x8bbaff)
+    styled_button(
+        id,
+        label,
+        theme::ACCENT,
+        theme::ACCENT,
+        theme::ON_ACCENT,
+        theme::ACCENT_HOVER,
+    )
 }
 
 fn disabled(b: Stateful<Div>) -> Stateful<Div> {
@@ -515,7 +526,7 @@ fn disabled(b: Stateful<Div>) -> Stateful<Div> {
 
 fn kind_color(kind: NodeKind) -> u32 {
     match kind {
-        NodeKind::Project => theme::ACCENT,
+        NodeKind::Project => theme::TEXT,
         NodeKind::Dir => theme::DIM,
         NodeKind::Terminal => theme::OK,
         NodeKind::App => theme::WARN,
@@ -573,7 +584,7 @@ impl QuickDevApp {
                 .py_2()
                 .rounded_md()
                 .cursor_pointer()
-                .when(active, |d| d.bg(c(theme::RAISED)))
+                .when(active, |d| d.bg(c(theme::SELECT)))
                 .hover(|s| s.bg(c(theme::RAISED)))
                 .on_click(cx.listener({
                     let name = name.clone();
@@ -872,7 +883,7 @@ impl QuickDevApp {
         let active = self.tab == tab;
         button(id, label)
             .when(active, |b| {
-                b.bg(c(theme::BORDER)).border_color(c(theme::ACCENT))
+                b.bg(c(theme::SELECT)).border_color(c(theme::ACCENT))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
@@ -920,12 +931,8 @@ impl QuickDevApp {
                 .py_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(c(if checked {
-                    theme::ACCENT
-                } else {
-                    theme::BORDER
-                }))
-                .bg(c(if checked { theme::RAISED } else { theme::PANEL }))
+                .border_color(c(if checked { theme::ACCENT } else { theme::EDGE }))
+                .bg(c(if checked { theme::SELECT } else { theme::PANEL }))
                 .cursor_pointer()
                 .hover(|s| s.border_color(c(color)))
                 .overflow_hidden()
@@ -939,22 +946,27 @@ impl QuickDevApp {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(c(color))
-                                .child(kind_label(node.kind)),
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .truncate()
+                                .child(node.title.clone()),
                         )
-                        .when(checked, |d| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(theme::ACCENT))
-                                    .child("selected"),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(c(if checked { theme::ACCENT } else { color }))
+                                .child(if checked {
+                                    "SELECTED"
+                                } else {
+                                    kind_label(node.kind)
+                                }),
+                        ),
                 )
-                .child(div().text_sm().truncate().child(node.title.clone()))
                 .child(
                     div()
                         .text_xs()
@@ -1031,7 +1043,7 @@ impl QuickDevApp {
                                 builder.line_to(point(px(x), px(y)));
                             }
                             if let Ok(path) = builder.build() {
-                                window.paint_path(path, c(theme::BORDER));
+                                window.paint_path(path, c(theme::EDGE));
                             }
                         }
                     },
@@ -1092,7 +1104,7 @@ impl QuickDevApp {
                         .size_4()
                         .rounded_sm()
                         .border_1()
-                        .border_color(c(if on { theme::ACCENT } else { theme::DIM }))
+                        .border_color(c(if on { theme::ACCENT } else { theme::CONTROL }))
                         .when(on, |d| d.bg(c(theme::ACCENT))),
                 )
                 .child(div().w(px(80.)).text_xs().text_color(c(color)).child(tag))
@@ -1270,7 +1282,7 @@ impl QuickDevApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.55))
+            .bg(c(theme::BG).opacity(0.8))
             .child(
                 div()
                     .w(px(520.))
@@ -1304,18 +1316,25 @@ impl QuickDevApp {
                                     .border_color(c(if active {
                                         theme::ACCENT
                                     } else {
-                                        theme::BORDER
+                                        theme::CONTROL
                                     }))
                                     .bg(c(theme::BG))
                                     .text_sm()
                                     .child(if f.value.is_empty() {
                                         div().text_color(c(theme::DIM)).child(f.hint)
                                     } else {
-                                        div().child(if active {
-                                            format!("{}▏", f.value)
-                                        } else {
-                                            f.value.clone()
-                                        })
+                                        div().flex().items_center().child(f.value.clone()).when(
+                                            active,
+                                            |d| {
+                                                d.child(
+                                                    div()
+                                                        .ml_px()
+                                                        .w(px(1.5))
+                                                        .h(px(16.))
+                                                        .bg(c(theme::ACCENT)),
+                                                )
+                                            },
+                                        )
                                     }),
                             )
                     }))
