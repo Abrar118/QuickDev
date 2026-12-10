@@ -26,11 +26,13 @@ anstyle = "1"
 clap_complete = { version = "=4.6.11", features = ["unstable-dynamic"] }
 strsim = "0.11"
 gpui = { version = "0.3.0", optional = true }
-gpui_platform = { version = "0.3.0", optional = true }
+gpui_platform = { version = "0.3.0", optional = true, features = ["wayland", "font-kit"] }
+env_logger = { version = "0.11", optional = true }
 
 [features]
 default = []
-gui = ["dep:gpui", "dep:gpui_platform"]
+gui = ["dep:gpui", "dep:gpui_platform", "dep:env_logger"]
+gui-x11 = ["gui", "gpui_platform?/x11"]
 
 [[bin]]
 name = "quickdev"

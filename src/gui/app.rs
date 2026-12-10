@@ -51,11 +51,17 @@ pub struct QuickDevApp {
     confirm: Option<Confirm>,
     log: Vec<Line>,
     busy: bool,
+    font: Option<SharedString>,
     focus: FocusHandle,
 }
 
 impl QuickDevApp {
-    pub fn new(global_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        global_path: PathBuf,
+        font: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut app = Self {
@@ -74,6 +80,7 @@ impl QuickDevApp {
             confirm: None,
             log: vec![],
             busy: false,
+            font: font.map(SharedString::from),
             focus,
         };
         app.reload();
@@ -535,6 +542,7 @@ impl Render for QuickDevApp {
             .flex_row()
             .bg(c(theme::BG))
             .text_color(c(theme::TEXT))
+            .when_some(self.font.clone(), |d, font| d.font_family(font))
             .child(self.sidebar(cx))
             .child(
                 div()

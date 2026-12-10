@@ -14,3 +14,17 @@ pub const ERR: u32 = 0xf87171;
 pub fn c(hex: u32) -> Rgba {
     rgb(hex)
 }
+
+/// GPUI cannot always resolve its default system font on Linux, so the first
+/// installed family from this list is set explicitly.
+pub const FONT_PREFERENCE: &[&str] = &[
+    "Inter",
+    "Ubuntu",
+    "Noto Sans",
+    "Cantarell",
+    "Segoe UI",
+    "Helvetica Neue",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Arial",
+];
