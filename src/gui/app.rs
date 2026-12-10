@@ -367,6 +367,20 @@ impl QuickDevApp {
         self.reload();
     }
 
+    fn edit_checked(&mut self) {
+        let Some(config) = self.current().and_then(|v| v.config.clone()) else {
+            return;
+        };
+        let mut checked = self.checked.iter().copied();
+        let (Some(item), None) = (checked.next(), checked.next()) else {
+            return;
+        };
+        self.form = match item {
+            ItemRef::Terminal(i) => config.terminals.get(i).map(|t| Form::edit_terminal(i, t)),
+            ItemRef::App(i) => config.applications.get(i).map(|a| Form::edit_app(i, a)),
+        };
+    }
+
     fn deregister(&mut self, delete: bool) {
         let Some(view) = self.current().cloned() else {
             return;
@@ -415,8 +429,18 @@ impl QuickDevApp {
                         emulator: form.optional(3),
                     };
                     let name = entry.name.clone();
-                    workspace::add_terminal(&view.config_path(), &view.root(), entry)
-                        .map(|_| format!("Added terminal {name}"))
+                    match &form.editing {
+                        Some((ItemRef::Terminal(i), expected)) => workspace::edit_terminal(
+                            &view.config_path(),
+                            &view.root(),
+                            *i,
+                            expected,
+                            entry,
+                        )
+                        .map(|_| format!("Updated terminal {name}")),
+                        _ => workspace::add_terminal(&view.config_path(), &view.root(), entry)
+                            .map(|_| format!("Added terminal {name}")),
+                    }
                 }
             },
             FormKind::App => match self.current().cloned() {
@@ -428,8 +452,14 @@ impl QuickDevApp {
                         args: (!args.is_empty()).then_some(args),
                     };
                     let name = entry.name.clone();
-                    workspace::add_app(&view.config_path(), entry)
-                        .map(|_| format!("Added application {name}"))
+                    match &form.editing {
+                        Some((ItemRef::App(i), expected)) => {
+                            workspace::edit_app(&view.config_path(), *i, expected, entry)
+                                .map(|_| format!("Updated application {name}"))
+                        }
+                        _ => workspace::add_app(&view.config_path(), entry)
+                            .map(|_| format!("Added application {name}")),
+                    }
                 }),
             },
         };
@@ -1592,6 +1622,22 @@ impl QuickDevApp {
                 )
             })
             .children(rows)
+            .when(picked == 1, |d| {
+                d.child(
+                    div().pt(px(10.)).child(
+                        button(
+                            "edit-checked",
+                            Some("code"),
+                            "Edit selected",
+                            Look::Secondary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit_checked();
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
             .when(picked > 0, |d| {
                 d.child(
                     div().pt(px(10.)).child(
@@ -1838,9 +1884,10 @@ impl QuickDevApp {
                 )
         });
 
-        let save_label = match form.kind {
-            FormKind::Project => "Register",
-            FormKind::Terminal | FormKind::App => "Add",
+        let save_label = match (form.kind, form.editing.is_some()) {
+            (FormKind::Project, _) => "Register",
+            (_, true) => "Save",
+            (_, false) => "Add",
         };
 
         div()

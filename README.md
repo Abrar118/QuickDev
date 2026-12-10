@@ -124,11 +124,11 @@ To add QuickDev to your app launcher or dock on Linux, copy `assets/icon.svg` to
 - **Path pickers**: Browse buttons open the system file dialog for project, terminal and app paths
 - **Projects sidebar**: recent-first, with health dots; add, deregister (optionally deleting the config), prune, and a Doctor check
 - **Canvas**: per project, a node-and-edge graph of project → working directory → terminals, and project → apps. Terminals sharing a directory share a node. Drag to pan; click nodes to pick what to launch
-- **Items**: checklist of terminals and apps; add or remove them
+- **Items**: checklist of terminals and apps; add, edit (tick one, then Edit selected) or remove them
 - **Launch**: all, selected, or dry run, with per-item results in the activity log
 - **Validate** and the global **emulator** setting (click to cycle)
 
-`quickdev capture` and `quickdev edit` remain CLI-only.
+`quickdev capture` and `quickdev edit` (raw TOML in your editor) remain CLI-only; the UI edits terminals and apps through forms.
 
 ### Optional: Enable shell completion
 

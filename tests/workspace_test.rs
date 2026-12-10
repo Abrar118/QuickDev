@@ -229,3 +229,31 @@ fn init_requires_an_absolute_path_and_normalises_it() {
     // Same folder, different spelling: already registered.
     assert!(init_project(&global, &p, None).is_err());
 }
+
+#[test]
+fn edit_replaces_in_place_and_rejects_clashes_and_stale_names() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "edit");
+    init_project(&global, &p, None).unwrap();
+    let cfg = p.join(".quickdev.toml");
+    add_terminal(&cfg, &p, term("web", ".")).unwrap();
+    add_terminal(&cfg, &p, term("api", ".")).unwrap();
+
+    let mut renamed = term("frontend", ".");
+    renamed.command = Some("npm run dev".into());
+    edit_terminal(&cfg, &p, 0, "web", renamed).unwrap();
+    let saved = quickdev::config::load_project_config(&cfg).unwrap();
+    assert_eq!(saved.terminals[0].name, "frontend");
+    assert_eq!(saved.terminals[0].command.as_deref(), Some("npm run dev"));
+    assert_eq!(saved.terminals[1].name, "api");
+
+    assert!(edit_terminal(&cfg, &p, 0, "frontend", term("api", "."))
+        .unwrap_err()
+        .contains("already exists"));
+    assert!(edit_terminal(&cfg, &p, 0, "web", term("x", "."))
+        .unwrap_err()
+        .contains("changed on disk"));
+    assert!(edit_terminal(&cfg, &p, 1, "api", term("api", "../..")).is_err());
+    // Keeping the same name is not a clash with itself.
+    edit_terminal(&cfg, &p, 1, "api", term("api", ".")).unwrap();
+}

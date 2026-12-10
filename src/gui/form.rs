@@ -1,3 +1,6 @@
+use quickdev::graph::ItemRef;
+use quickdev::models::{AppEntry, TerminalEntry};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FormKind {
     Project,
@@ -28,6 +31,9 @@ pub struct Form {
     pub title: &'static str,
     pub fields: Vec<Field>,
     pub active: usize,
+    /// Set when editing an existing item: its position and the name it had
+    /// when loaded, so a stale edit is refused instead of hitting another entry.
+    pub editing: Option<(ItemRef, String)>,
 }
 
 fn field(label: &'static str, hint: &'static str, value: &str) -> Field {
@@ -57,6 +63,7 @@ impl Form {
                 field("Copy setup from", "registered project name (optional)", ""),
             ],
             active: 0,
+            editing: None,
         }
     }
 
@@ -74,6 +81,7 @@ impl Form {
                 field("Emulator", "ghostty, kitty, … (optional)", ""),
             ],
             active: 0,
+            editing: None,
         }
     }
 
@@ -94,7 +102,29 @@ impl Form {
                 ),
             ],
             active: 0,
+            editing: None,
         }
+    }
+
+    pub fn edit_terminal(index: usize, t: &TerminalEntry) -> Self {
+        let mut form = Self::add_terminal();
+        form.title = "Edit terminal";
+        form.fields[0].value = t.name.clone();
+        form.fields[1].value = t.path.clone();
+        form.fields[2].value = t.command.clone().unwrap_or_default();
+        form.fields[3].value = t.emulator.clone().unwrap_or_default();
+        form.editing = Some((ItemRef::Terminal(index), t.name.clone()));
+        form
+    }
+
+    pub fn edit_app(index: usize, a: &AppEntry) -> Self {
+        let mut form = Self::add_app();
+        form.title = "Edit application";
+        form.fields[0].value = a.name.clone();
+        form.fields[1].value = a.path.clone();
+        form.fields[2].value = shell_words::join(a.args.as_deref().unwrap_or_default());
+        form.editing = Some((ItemRef::App(index), a.name.clone()));
+        form
     }
 
     pub fn value(&self, index: usize) -> &str {

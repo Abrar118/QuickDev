@@ -158,6 +158,61 @@ pub fn add_app(config_path: &Path, entry: AppEntry) -> Result<(), String> {
     save_project_config(config_path, &config)
 }
 
+/// Replaces the terminal at `index` with `entry`, but only if it is still named
+/// `expected` (see [`remove_item`]). The new name must not clash with another
+/// terminal, and the entry is validated like a freshly added one.
+pub fn edit_terminal(
+    config_path: &Path,
+    root: &Path,
+    index: usize,
+    expected: &str,
+    entry: TerminalEntry,
+) -> Result<(), String> {
+    let mut config = load_project_config(config_path)?;
+    if config.terminals.get(index).map(|t| t.name.as_str()) != Some(expected) {
+        return Err(format!(
+            "'{expected}' changed on disk; reload the project and try again"
+        ));
+    }
+    if config
+        .terminals
+        .iter()
+        .enumerate()
+        .any(|(i, t)| i != index && t.name == entry.name)
+    {
+        return Err(format!("terminal '{}' already exists", entry.name));
+    }
+    validate_terminal_entry(&entry, root)?;
+    config.terminals[index] = entry;
+    save_project_config(config_path, &config)
+}
+
+/// Application counterpart of [`edit_terminal`].
+pub fn edit_app(
+    config_path: &Path,
+    index: usize,
+    expected: &str,
+    entry: AppEntry,
+) -> Result<(), String> {
+    let mut config = load_project_config(config_path)?;
+    if config.applications.get(index).map(|a| a.name.as_str()) != Some(expected) {
+        return Err(format!(
+            "'{expected}' changed on disk; reload the project and try again"
+        ));
+    }
+    if config
+        .applications
+        .iter()
+        .enumerate()
+        .any(|(i, a)| i != index && a.name == entry.name)
+    {
+        return Err(format!("application '{}' already exists", entry.name));
+    }
+    validate_app_entry(&entry)?;
+    config.applications[index] = entry;
+    save_project_config(config_path, &config)
+}
+
 /// Removes the item at `item`, but only if it is still named `expected`: the
 /// index comes from the config the UI loaded earlier, and the file may have
 /// been edited since, shifting a different entry into that position.
