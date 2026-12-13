@@ -257,3 +257,38 @@ fn edit_replaces_in_place_and_rejects_clashes_and_stale_names() {
     // Keeping the same name is not a clash with itself.
     edit_terminal(&cfg, &p, 1, "api", term("api", ".")).unwrap();
 }
+
+#[test]
+fn add_captured_appends_new_apps_and_skips_ones_already_listed() {
+    let (_tmp, global) = setup();
+    let dir = project_dir(&_tmp, "shop");
+    init_project(&global, &dir, None).unwrap();
+    let cfg = dir.join(".quickdev.toml");
+    let app = |name: &str, path: &str| AppEntry {
+        name: name.into(),
+        path: path.into(),
+        args: None,
+    };
+
+    assert_eq!(
+        add_captured(&cfg, vec![app("Notes", "/Applications/Notes.app")]).unwrap(),
+        1
+    );
+    // Same bundle again (trailing slash) plus a new one: only the new one lands.
+    let added = add_captured(
+        &cfg,
+        vec![
+            app("Notes", "/Applications/Notes.app/"),
+            app("Mail", "/Applications/Mail.app"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(added, 1);
+    let names: Vec<_> = quickdev::config::load_project_config(&cfg)
+        .unwrap()
+        .applications
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(names, ["Notes", "Mail"]);
+}

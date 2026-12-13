@@ -5,8 +5,11 @@ mod theme;
 
 use gpui::prelude::*;
 use gpui::{
-    point, px, size, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    actions, point, px, size, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowOptions,
 };
+
+actions!(quickdev, [Quit]);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -50,6 +53,9 @@ fn main() {
                 },
             )
             .detach_and_log_err(cx);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+            cx.set_menus([Menu::new("QuickDev").items([MenuItem::action("Quit QuickDev", Quit)])]);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
         });
