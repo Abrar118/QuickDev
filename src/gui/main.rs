@@ -54,7 +54,15 @@ fn main() {
             )
             .detach_and_log_err(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-q"
+                } else {
+                    "ctrl-q"
+                },
+                Quit,
+                None,
+            )]);
             cx.set_menus([Menu::new("QuickDev").items([MenuItem::action("Quit QuickDev", Quit)])]);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             cx.activate(true);
