@@ -39,6 +39,12 @@ enum Confirm {
     DeregisterDelete,
 }
 
+/// Running apps offered by Capture, with the ones ticked for adding.
+struct Capture {
+    apps: Vec<AppEntry>,
+    picked: HashSet<usize>,
+}
+
 pub struct QuickDevApp {
     global_path: PathBuf,
     snapshot: Snapshot,
@@ -50,6 +56,7 @@ pub struct QuickDevApp {
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
     form: Option<Form>,
     confirm: Option<Confirm>,
+    capture: Option<Capture>,
     log: Vec<Line>,
     busy: bool,
     log_filter: Option<Level>,
@@ -83,6 +90,7 @@ impl QuickDevApp {
             drag: None,
             form: None,
             confirm: None,
+            capture: None,
             log: vec![],
             busy: false,
             log_filter: None,
@@ -239,6 +247,65 @@ impl QuickDevApp {
             .ok();
         })
         .detach();
+    }
+
+    fn run_capture(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.current().cloned() else {
+            return;
+        };
+        self.say(Level::Info, "Capture: looking for running apps…");
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = view.config_path();
+            let result = cx
+                .background_executor()
+                .spawn(async move { workspace::capture_candidates(&path) })
+                .await;
+            this.update(cx, |app, cx| {
+                app.busy = false;
+                match result {
+                    Ok(apps) if apps.is_empty() => app.say(
+                        Level::Info,
+                        "Nothing new to capture (no running apps, or all already configured).",
+                    ),
+                    Ok(apps) => {
+                        let picked = (0..apps.len()).collect();
+                        app.capture = Some(Capture { apps, picked });
+                    }
+                    Err(e) => app.fail(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn submit_capture(&mut self) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        let Some(view) = self.current().cloned() else {
+            return;
+        };
+        let apps: Vec<AppEntry> = capture
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| capture.picked.contains(i))
+            .map(|(_, a)| a.clone())
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        match workspace::add_captured(&view.config_path(), apps) {
+            Ok(n) => {
+                self.say(Level::Ok, format!("Captured {}", count(n, "app")));
+                self.reload();
+            }
+            Err(e) => self.fail(e),
+        }
     }
 
     fn run_validate(&mut self) {
@@ -476,7 +543,15 @@ impl QuickDevApp {
         if ks.key == "escape" {
             self.form = None;
             self.confirm = None;
+            self.capture = None;
             cx.notify();
+            return;
+        }
+        if self.capture.is_some() {
+            if ks.key == "enter" {
+                self.submit_capture();
+                cx.notify();
+            }
             return;
         }
         let Some(form) = self.form.as_mut() else {
@@ -563,8 +638,29 @@ fn button(
         .child(label.into())
 }
 
+/// Full-window dim layer for a modal. `occlude` stops clicks and scrolls from
+/// reaching the UI underneath, including through the modal's non-input areas.
+fn modal_backdrop() -> Div {
+    div()
+        .absolute()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(alpha(theme::INK, 0.55))
+        .occlude()
+}
+
 fn disabled(b: Stateful<Div>) -> Stateful<Div> {
     b.opacity(0.45).cursor_default()
+}
+
+fn disabled_if(b: Stateful<Div>, off: bool) -> Stateful<Div> {
+    if off {
+        disabled(b)
+    } else {
+        b
+    }
 }
 
 fn ring(color: u32, spread: f32) -> Vec<BoxShadow> {
@@ -632,7 +728,11 @@ fn count(n: usize, word: &str) -> String {
 
 impl Render for QuickDevApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let overlay = self.form.as_ref().map(|f| self.form_overlay(f, cx));
+        let overlay = match (&self.form, &self.capture) {
+            (Some(f), _) => Some(self.form_overlay(f, cx).into_any_element()),
+            (None, Some(cap)) => Some(self.capture_overlay(cap, cx).into_any_element()),
+            _ => None,
+        };
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1157,6 +1257,18 @@ impl QuickDevApp {
                             cx.notify();
                         })),
                 )
+                .when(cfg!(target_os = "macos"), |d| {
+                    d.child(
+                        disabled_if(
+                            button("capture", Some("monitor"), "Capture", Look::Secondary)
+                                .h(px(32.)),
+                            self.busy,
+                        )
+                        .when(!self.busy, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.run_capture(cx)))
+                        }),
+                    )
+                })
                 .child(
                     button("deregister", Some("trash"), "Deregister", Look::Danger)
                         .h(px(32.))
@@ -1889,63 +2001,193 @@ impl QuickDevApp {
             (_, false) => "Add",
         };
 
-        div()
-            .absolute()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(alpha(theme::INK, 0.55))
-            .child(
-                div()
-                    .w(px(560.))
-                    .p(px(26.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .rounded(px(14.))
-                    .bg(c(theme::PAPER))
-                    .shadow(lift(0.4, 24., 48.))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(form.title),
-                    )
-                    .children(fields)
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(c(theme::INK_SOFT))
-                                    .child("Tab next field · Enter save · Esc cancel"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(8.))
-                                    .child(
-                                        button("form-cancel", None, "Cancel", Look::Secondary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.form = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        button("form-save", None, save_label, Look::Primary)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.submit_form();
-                                                cx.notify();
-                                            })),
+        modal_backdrop().child(
+            div()
+                .w(px(560.))
+                .p(px(26.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .rounded(px(14.))
+                .bg(c(theme::PAPER))
+                .shadow(lift(0.4, 24., 48.))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(form.title),
+                )
+                .children(fields)
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(theme::INK_SOFT))
+                                .child("Tab next field · Enter save · Esc cancel"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    button("form-cancel", None, "Cancel", Look::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.form = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button("form-save", None, save_label, Look::Primary).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.submit_form();
+                                            cx.notify();
+                                        }),
                                     ),
-                            ),
-                    ),
-            )
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    fn capture_overlay(&self, capture: &Capture, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = capture.apps.iter().enumerate().map(|(i, a)| {
+            let on = capture.picked.contains(&i);
+            div()
+                .id(SharedString::from(format!("cap-{i}")))
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .rounded(px(9.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(c(theme::SAGE)))
+                .when(!on, |d| d.hover(|s| s.bg(c(theme::SAND))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(cap) = this.capture.as_mut() {
+                        if !cap.picked.remove(&i) {
+                            cap.picked.insert(i);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(18.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(c(if on { theme::OLIVE } else { theme::CONTROL }))
+                        .bg(c(if on { theme::OLIVE } else { theme::PAPER }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.child(icon("check", 12., theme::PAPER))),
+                )
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(a.name.clone()),
+                )
+                .child(
+                    self.mono_text(quickdev::ui::tilde(&a.path))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(c(theme::INK_SOFT))
+                        .truncate(),
+                )
+        });
+        let n = capture.picked.len();
+
+        modal_backdrop().child(
+            div()
+                .w(px(620.))
+                .max_h(px(620.))
+                .p(px(26.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .rounded(px(14.))
+                .bg(c(theme::PAPER))
+                .shadow(lift(0.4, 24., 48.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Capture running apps"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(c(theme::INK_SOFT))
+                                .child("Apps open right now that this project doesn’t list yet."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("capture-list")
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(theme::INK_SOFT))
+                                .child("Enter add · Esc cancel"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    button("capture-cancel", None, "Cancel", Look::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.capture = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    disabled_if(
+                                        button(
+                                            "capture-add",
+                                            None,
+                                            format!("Add {}", count(n, "app")),
+                                            Look::Primary,
+                                        ),
+                                        n == 0,
+                                    )
+                                    .when(n > 0, |b| {
+                                        b.on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_capture();
+                                            cx.notify();
+                                        }))
+                                    }),
+                                ),
+                        ),
+                ),
+        )
     }
 
     fn browse(&mut self, index: usize, cx: &mut Context<Self>) {

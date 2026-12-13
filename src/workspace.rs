@@ -4,6 +4,8 @@
 //! `deregister`, `prune`, `config`, `launch`) and goes through the same config,
 //! validation and launch code, so both front ends read and write the same files.
 
+use crate::apps::discover_apps_unique_by_path;
+use crate::capture::{detect_running_apps, detected_to_apps, merge_apps};
 use crate::config::{
     is_supported_emulator, load_global_config, load_project_config, project_status, prune_projects,
     record_launch, register_existing_project_config, remove_config_with, save_global_config,
@@ -156,6 +158,29 @@ pub fn add_app(config_path: &Path, entry: AppEntry) -> Result<(), String> {
     validate_app_entry(&entry)?;
     config.applications.push(entry);
     save_project_config(config_path, &config)
+}
+
+/// Running macOS apps that are installed and not yet in the project's config
+/// (the candidates behind `quickdev capture`). Blocks on `osascript`.
+pub fn capture_candidates(config_path: &Path) -> Result<Vec<AppEntry>, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("capture is only supported on macOS".to_string());
+    }
+    let running = detect_running_apps()?;
+    let candidates = detected_to_apps(&running, &discover_apps_unique_by_path());
+    let config = load_project_config(config_path)?;
+    Ok(merge_apps(&config.applications, &candidates))
+}
+
+/// Appends captured apps to the project's config, skipping any whose path was
+/// added since they were detected. Returns how many were added.
+pub fn add_captured(config_path: &Path, apps: Vec<AppEntry>) -> Result<usize, String> {
+    let mut config = load_project_config(config_path)?;
+    let fresh = merge_apps(&config.applications, &apps);
+    let count = fresh.len();
+    config.applications.extend(fresh);
+    save_project_config(config_path, &config)?;
+    Ok(count)
 }
 
 /// Replaces the terminal at `index` with `entry`, but only if it is still named
