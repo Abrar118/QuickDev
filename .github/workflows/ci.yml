@@ -35,13 +35,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libfontconfig-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev mesa-vulkan-drivers xvfb
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --features gui --all-targets -- -D warnings
       - run: cargo build --features gui --bin quickdev-gui
+      - run: cargo test --features gui --bin quickdev-gui
+      - name: Smoke test GUI startup
+        if: runner.os == 'Linux'
+        env:
+          QUICKDEV_CONFIG: ${{ runner.temp }}/quickdev-smoke/config.toml
+        run: |
+          cargo build --features gui-x11 --bin quickdev-gui
+          status=0
+          xvfb-run -a timeout 15 target/debug/quickdev-gui || status=$?
+          echo "quickdev-gui exit status: $status"
+          test "$status" -eq 124
 
   npm:
     name: npm installer tests

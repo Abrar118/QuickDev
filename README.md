@@ -115,6 +115,8 @@ cargo install quickdev --features gui   # installs the `quickdev-gui` binary
 quickdev-gui
 ```
 
+Releases newer than v0.7.1 also carry prebuilt GUI archives, separate from the CLI: `quickdev-gui-macos-aarch64.tar.gz`, `quickdev-gui-macos-x86_64.tar.gz`, `quickdev-gui-linux-x86_64.tar.gz`, `quickdev-gui-linux-aarch64.tar.gz` and `quickdev-gui-windows-x86_64.zip`. Extract and put `quickdev-gui` on your PATH. The Linux builds support Wayland and X11, and include `quickdev-gui.desktop` and `icon.svg` for the launcher setup below.
+
 ![QuickDev desktop UI: project list, node canvas of terminals and apps, and activity log](assets/screenshots/canvas.png)
 
 Building the desktop UI needs Rust 1.100 or newer (`rustup update stable`); the CLI alone still builds on 1.85. On Linux the Wayland backend is built by default; use `--features gui-x11` for X11 (needs `libxkbcommon-x11` development files). Other platform dependencies are listed in the [GPUI docs](https://www.gpui.rs).
@@ -493,8 +495,9 @@ When launching a terminal, QuickDev checks:
 3. **Auto-detect** (lowest priority)
 
 Auto-detect prefers kitty on both macOS and Linux (it groups tabs in one
-window), then Ghostty, then the platform default — Terminal.app on macOS, and
-Ptyxis before gnome-terminal on Linux.
+window). Without kitty, macOS uses Ghostty, then Terminal.app. Linux uses
+Ptyxis, then gnome-terminal, konsole, alacritty and xterm; it never
+auto-detects Ghostty, so set `emulator = "ghostty"` to use it there.
 
 ### Managing the default emulator
 
