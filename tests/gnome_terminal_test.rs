@@ -1,28 +1,101 @@
+#[cfg(unix)]
+use quickdev::gnome_terminal::build_wrapper_script;
 use quickdev::gnome_terminal::{
-    build_load_config, build_wrapper_script, escape_gkeyfile_value, LoadConfigTab,
+    build_load_config, build_shell_script, escape_gkeyfile_value, LoadConfigTab,
 };
 
+#[cfg(unix)]
+fn run_with_follow_up(mut command: std::process::Command, follow_up: &str) -> String {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut child = command
+        .env("HOME", home.path())
+        .env_remove("ENV")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(follow_up.as_bytes())
+        .ok();
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[cfg(unix)]
+fn run_script(shell: &str, script: &str, follow_up: &str) -> String {
+    let mut command = std::process::Command::new(shell);
+    command.args(["-lc", script]);
+    run_with_follow_up(command, follow_up)
+}
+
+#[cfg(unix)]
 #[test]
-fn wrapper_runs_command_then_keeps_shell_open() {
-    let script = build_wrapper_script("/home/me/api", Some("npm run dev"));
-    assert!(script.starts_with("#!/bin/sh\n"));
-    assert!(script.contains("cd '/home/me/api' || exit 1\n"));
+fn interrupting_the_startup_command_leaves_a_shell() {
+    for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let script = build_shell_script(shell, "/", Some("sh -c 'kill -INT 0'"));
+        let out = run_script(shell, &script, "echo still-here\n");
+        assert!(out.contains("still-here"), "{shell}: {out:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_command_environment_survives_into_the_kept_shell() {
+    if !std::path::Path::new("/bin/bash").exists() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("activate"), "export QD_VENV=active\n").unwrap();
+    let cwd = temp.path().to_string_lossy();
+    let script = build_shell_script("/bin/bash", &cwd, Some("source ./activate # venv"));
+    let out = run_script("/bin/bash", &script, "echo $QD_VENV\n");
+    assert_eq!(out.trim(), "active");
+}
+
+#[cfg(unix)]
+#[test]
+fn wrapper_runs_the_command_in_the_directory_and_stays_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("o'brien");
+    std::fs::create_dir(&dir).unwrap();
+    let wrapper = build_wrapper_script(&dir.to_string_lossy(), Some("echo \"ran in $PWD\""));
+    assert!(wrapper.starts_with("#!/bin/sh\nexec '"), "{wrapper}");
+    assert!(wrapper.contains("' -lc '"), "{wrapper}");
+
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", &wrapper]);
+    let out = run_with_follow_up(command, "echo still-here\n");
+    assert!(out.contains("o'brien"), "{out:?}");
+    assert!(out.contains("still-here"), "{out:?}");
+}
+
+#[test]
+fn blank_command_is_treated_as_none() {
+    for command in [None, Some(""), Some("  \t")] {
+        assert_eq!(
+            build_shell_script("/bin/bash", "/srv", command),
+            "cd '/srv' || exit 1\nexec '/bin/bash'\n"
+        );
+    }
+}
+
+#[test]
+fn fish_gets_no_posix_trap() {
+    let script = build_shell_script("/usr/bin/fish", "/srv", Some("npm run dev"));
+    assert!(!script.contains("trap"));
     assert!(script.contains("npm run dev\n"));
-    assert!(script.trim_end().ends_with("exec \"${SHELL:-/bin/sh}\" -l"));
-}
-
-#[test]
-fn wrapper_without_command_just_opens_shell_in_dir() {
-    let script = build_wrapper_script("/srv", None);
-    assert!(script.contains("cd '/srv' || exit 1\n"));
-    assert!(!script.contains("npm"));
-    assert!(script.trim_end().ends_with("exec \"${SHELL:-/bin/sh}\" -l"));
-}
-
-#[test]
-fn wrapper_escapes_single_quotes_in_cwd() {
-    let script = build_wrapper_script("/home/o'brien", None);
-    assert!(script.contains("cd '/home/o'\\''brien' || exit 1\n"));
 }
 
 #[test]
@@ -107,7 +180,7 @@ fn write_session_creates_executable_wrappers_and_conf() {
     let mode = std::fs::metadata(&tab0).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     let body0 = std::fs::read_to_string(&tab0).unwrap();
-    assert!(body0.contains("cd '/tmp'"));
+    assert!(body0.contains("/tmp"));
     assert!(body0.contains("echo hi"));
 
     assert_eq!(

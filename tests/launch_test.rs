@@ -1002,3 +1002,114 @@ fn a_terminal_path_pointing_at_a_file_is_rejected() {
     let err = resolve_existing_terminal_path(root, "notes.txt").unwrap_err();
     assert!(err.starts_with("path is not a directory:"), "got: {err}");
 }
+
+fn app_only_config(path: &str) -> quickdev::models::ProjectConfig {
+    use quickdev::models::{AppEntry, ProjectConfig, ProjectEntry};
+
+    ProjectConfig {
+        project: ProjectEntry {
+            name: "p".to_string(),
+        },
+        terminals: vec![],
+        applications: vec![AppEntry {
+            name: "Script".to_string(),
+            path: path.to_string(),
+            args: None,
+        }],
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_application_paths_resolve_against_the_project_root() {
+    use quickdev::launch::{launch_project, plan_launch};
+    use quickdev::validate::app_target_resolvable;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let script = root.join("run.sh");
+    std::fs::write(&script, "#!/bin/sh\n: > \"${0%/*}/ran\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let config = app_only_config("./run.sh");
+    assert!(app_target_resolvable("./run.sh", root));
+    assert!(plan_launch(&config, root)[0].success);
+
+    let results = launch_project(&config, root, None);
+    assert!(results[0].success, "{:?}", results[0].error);
+    let ran = poll_until(
+        || root.join("ran").exists(),
+        100,
+        std::time::Duration::from_millis(20),
+    );
+    assert!(ran, "the script in the project root did not run");
+}
+
+#[test]
+fn bare_application_names_are_looked_up_on_path() {
+    use quickdev::launch::resolve_app_path;
+    use quickdev::validate::app_target_resolvable;
+
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("quickdev-not-on-path"), "").unwrap();
+
+    assert_eq!(resolve_app_path("flatpak", temp.path()), "flatpak");
+    assert!(!app_target_resolvable("quickdev-not-on-path", temp.path()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn spawned_processes_are_reaped() {
+    use quickdev::launch::spawn_reaped;
+
+    let pid = spawn_reaped(&mut std::process::Command::new("true")).unwrap();
+    let gone = poll_until(
+        || !Path::new(&format!("/proc/{pid}")).exists(),
+        100,
+        std::time::Duration::from_millis(20),
+    );
+    assert!(gone, "child {pid} was left as a zombie");
+}
+
+#[test]
+fn nothing_to_launch_means_no_readiness_wait() {
+    use quickdev::launch::launch_project;
+    use quickdev::models::TerminalEntry;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = app_only_config("quickdev-not-on-path");
+    config.applications.clear();
+    config.terminals = ["a", "b"]
+        .map(|name| TerminalEntry {
+            name: name.to_string(),
+            path: "./missing".to_string(),
+            command: None,
+            emulator: Some("ghostty".to_string()),
+        })
+        .to_vec();
+
+    let started = std::time::Instant::now();
+    let results = launch_project(&config, temp.path(), None);
+    assert!(results.iter().all(|result| !result.success));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_blank_command_is_not_reported_as_a_command() {
+    use quickdev::launch::plan_launch;
+    use quickdev::models::TerminalEntry;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = app_only_config("quickdev-not-on-path");
+    config.applications.clear();
+    config.terminals = vec![TerminalEntry {
+        name: "dev".to_string(),
+        path: ".".to_string(),
+        command: Some("   ".to_string()),
+        emulator: None,
+    }];
+
+    let detail = plan_launch(&config, temp.path())[0].detail.clone().unwrap();
+    assert!(!detail.contains('·'), "{detail}");
+}

@@ -106,12 +106,11 @@ pub fn write_session(
 /// Fire-and-forget: kitty is a foreground/GUI process (unlike gnome-terminal's
 /// client/server model), so `.output()` would block until the window closes.
 /// stdout/stderr are nulled to avoid macOS `SEL:` spam and tty coupling. `Err`
-/// is returned only when the binary cannot be spawned, so the caller falls back
-/// to per-window launches when kitty is missing.
+/// is returned only when kitty cannot be started, so the caller falls back to
+/// per-window launches when kitty is missing.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn launch_kitty_session(tabs: &[KittyTab<'_>]) -> Result<(), String> {
     use crate::adapters::resolve_kitty;
-    use std::process::{Command, Stdio};
 
     if tabs.is_empty() {
         return Err("no terminals to launch".to_string());
@@ -120,11 +119,7 @@ pub fn launch_kitty_session(tabs: &[KittyTab<'_>]) -> Result<(), String> {
     let session = write_session(&dir, tabs)?;
 
     let resolved = resolve_kitty().ok_or("kitty not found".to_string())?;
-    Command::new(resolved)
-        .arg(format!("--session={}", session.display()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+    let session_arg = format!("--session={}", session.display());
+    crate::launch::start_terminal(&resolved, "kitty.app", &[&session_arg])
         .map_err(|e| format!("kitty launch failed: {e}"))
 }
