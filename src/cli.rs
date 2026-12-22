@@ -218,7 +218,7 @@ fn project_candidates() -> Vec<CompletionCandidate> {
     global
         .projects
         .into_iter()
-        .filter(|p| is_printable(&p.name))
+        .filter(|p| is_completable(&p.name))
         .map(|p| {
             let path = crate::fzf::sanitize_row(&p.path);
             CompletionCandidate::new(p.name).help(Some(path.into()))
@@ -260,13 +260,23 @@ fn launch_name_candidates(project: Option<&str>) -> Vec<CompletionCandidate> {
     let groups = load_groups(&path).unwrap_or_default();
     launch_names(&config, &groups)
         .into_iter()
-        .filter(|name| is_printable(name))
+        .filter(|name| is_completable(name))
         .map(CompletionCandidate::new)
         .collect()
 }
 
-fn is_printable(value: &str) -> bool {
-    !value.chars().any(char::is_control)
+static QUOTED_BY_SHELL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn record_completion_shell() {
+    let quoted = matches!(std::env::var("COMPLETE").as_deref(), Ok("zsh" | "fish"));
+    QUOTED_BY_SHELL.get_or_init(|| quoted);
+}
+
+fn is_completable(value: &str) -> bool {
+    let quoted_by_shell = QUOTED_BY_SHELL.get() == Some(&true);
+    !value.chars().any(|c| {
+        c.is_control() || (!quoted_by_shell && matches!(c, '$' | '`' | ';' | '|' | '&' | '<' | '>'))
+    })
 }
 
 fn emulator_candidates() -> Vec<CompletionCandidate> {
@@ -291,7 +301,7 @@ fn current_project_items(
         .map(names)
         .unwrap_or_default()
         .into_iter()
-        .filter(|name| is_printable(name))
+        .filter(|name| is_completable(name))
         .map(CompletionCandidate::new)
         .collect()
 }

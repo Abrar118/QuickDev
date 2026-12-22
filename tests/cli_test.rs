@@ -511,3 +511,25 @@ backend = ["editr\u001b[2J"]
         }
     }
 }
+
+#[test]
+fn completion_never_offers_runnable_names_to_shells_that_insert_them_unquoted() {
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        "[project]\nname = 'proj'\n[[terminals]]\nname = 'safe'\npath = '.'\n[[terminals]]\nname = 'x$(id)'\npath = '.'\n",
+    );
+
+    for (shell, offered) in [("bash", false), ("fish", true)] {
+        let output = quickdev_in(dir.path())
+            .env("COMPLETE", shell)
+            .env("_CLAP_COMPLETE_INDEX", "3")
+            .args(["--", "quickdev", "remove", "terminal", ""])
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("safe"), "{shell}: {stdout}");
+        assert_eq!(stdout.contains("x$(id)"), offered, "{shell}: {stdout}");
+    }
+}
