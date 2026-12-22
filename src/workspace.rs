@@ -7,9 +7,9 @@
 use crate::apps::discover_apps_unique_by_path;
 use crate::capture::{detect_running_apps, detected_to_apps, merge_apps};
 use crate::config::{
-    is_supported_emulator, load_global_config, load_project_config, project_status, prune_projects,
-    record_launch, register_existing_project_config, remove_config_with, save_global_config,
-    save_project_config, unique_project_name, ProjectStatus,
+    forget, is_supported_emulator, load_global_config, load_project_config, project_status,
+    prune_projects, record_launch, register_existing_project_config, remove_config_with,
+    save_global_config, save_project_config, unique_project_name, ProjectStatus,
 };
 use crate::graph::ItemRef;
 use crate::launch::{launch_project, plan_launch, LaunchResult};
@@ -98,6 +98,9 @@ pub fn init_project(global_path: &Path, dir: &Path, from: Option<&str>) -> Resul
             "{CONFIG_FILE} already exists and is registered in {}",
             dir.display()
         ));
+    }
+    if !config_path.exists() {
+        forget(&config_path);
     }
     if config_path.exists() {
         let name = register_existing_project_config(&config_path, dir_str, &mut global)?;
@@ -342,6 +345,25 @@ pub fn select_items(config: &ProjectConfig, picked: Option<&[ItemRef]>) -> Proje
     }
 }
 
+pub fn config_changed(view: &ProjectView) -> bool {
+    let Some(shown) = &view.config else {
+        return false;
+    };
+    match load_project_config(&view.config_path()) {
+        Ok(disk) => {
+            disk.project.name != shown.project.name
+                || disk.terminals != shown.terminals
+                || disk.applications != shown.applications
+        }
+        Err(_) => true,
+    }
+}
+
+pub struct Launched {
+    pub results: Vec<LaunchResult>,
+    pub warning: Option<String>,
+}
+
 /// `quickdev launch`, or `--dry-run` when `dry_run`. A real launch stamps the
 /// project as launched when at least one item started.
 pub fn launch(
@@ -349,7 +371,7 @@ pub fn launch(
     view: &ProjectView,
     picked: Option<&[ItemRef]>,
     dry_run: bool,
-) -> Result<Vec<LaunchResult>, String> {
+) -> Result<Launched, String> {
     let config = view
         .config
         .as_ref()
@@ -360,12 +382,18 @@ pub fn launch(
     }
     let root = view.root();
     if dry_run {
-        return Ok(plan_launch(&config, &root));
+        return Ok(Launched {
+            results: plan_launch(&config, &root),
+            warning: None,
+        });
     }
     let emulator = load_global_config(global_path)?.emulator;
     let results = launch_project(&config, &root, emulator.as_deref());
-    if results.iter().any(|r| r.success) {
-        record_launch(global_path, &root)?;
-    }
-    Ok(results)
+    let warning = results
+        .iter()
+        .any(|r| r.success)
+        .then(|| record_launch(global_path, &root).err())
+        .flatten()
+        .map(|e| format!("launched, but the launch time was not saved: {e}"));
+    Ok(Launched { results, warning })
 }

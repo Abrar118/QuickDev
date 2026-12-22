@@ -152,8 +152,8 @@ fn dry_run_launch_plans_only_the_picked_items_and_does_not_stamp() {
     let snap = load_snapshot(&global).unwrap();
     let view = &snap.projects[0];
     let plan = launch(&global, view, Some(&[ItemRef::Terminal(1)]), true).unwrap();
-    assert_eq!(plan.len(), 1);
-    assert_eq!(plan[0].label, "two");
+    assert_eq!(plan.results.len(), 1);
+    assert_eq!(plan.results[0].label, "two");
     assert!(launch(&global, view, Some(&[]), true).is_err());
     assert_eq!(
         load_snapshot(&global).unwrap().projects[0]
@@ -291,4 +291,53 @@ fn add_captured_appends_new_apps_and_skips_ones_already_listed() {
         .map(|a| a.name)
         .collect();
     assert_eq!(names, ["Notes", "Mail"]);
+}
+
+#[test]
+fn a_deleted_config_can_be_registered_again_in_the_same_process() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "again");
+    init_project(&global, &p, None).unwrap();
+    deregister_project(&global, &p, true).unwrap();
+    assert_eq!(init_project(&global, &p, None).unwrap(), "again");
+    assert!(p.join(".quickdev.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_keeps_the_results_when_the_launch_time_cannot_be_saved() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "stamp");
+    init_project(&global, &p, None).unwrap();
+    add_app(
+        &p.join(".quickdev.toml"),
+        AppEntry {
+            name: "noop".into(),
+            path: "true".into(),
+            args: None,
+        },
+    )
+    .unwrap();
+    let snap = load_snapshot(&global).unwrap();
+    let lock = quickdev::config::lock_path_for(&global);
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+
+    let launched = launch(&global, &snap.projects[0], None, false).unwrap();
+    assert!(launched.results[0].success);
+    assert!(launched.warning.unwrap().contains("not saved"));
+}
+
+#[test]
+fn config_changed_notices_edits_made_after_loading() {
+    let (dir, global) = setup();
+    let p = project_dir(&dir, "drift");
+    init_project(&global, &p, None).unwrap();
+    let cfg = p.join(".quickdev.toml");
+    let snap = load_snapshot(&global).unwrap();
+    assert!(!config_changed(&snap.projects[0]));
+    add_terminal(&cfg, &p, term("late", ".")).unwrap();
+    assert!(config_changed(&snap.projects[0]));
+    fs::write(&cfg, "not = [valid").unwrap();
+    assert!(config_changed(&snap.projects[0]));
 }

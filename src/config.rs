@@ -62,6 +62,12 @@ fn remember(path: &Path, content: Option<&str>) {
     seen.insert(path.to_path_buf(), content.map(str::to_string));
 }
 
+#[allow(dead_code)]
+pub fn forget(path: &Path) {
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.remove(path);
+}
+
 /// Advisory lock file guarding a config's write section.
 ///
 /// A sibling file rather than the config itself: [`atomic_write`] replaces the

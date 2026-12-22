@@ -1,18 +1,36 @@
-use crate::form::{browsed_value, Browse, Form, FormKind};
+use crate::form::{
+    browsed_value, filter_field, matching_apps, Browse, Field, Form, FormKind, Motion,
+};
 use crate::theme::{self, alpha, c};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, svg, AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    PathPromptOptions, Pixels, Point, SharedString, Stateful, Window, WindowControlArea,
+    canvas, div, fill, point, px, size, svg, AnyElement, Bounds, BoxShadow, ClipboardItem,
+    ContentMask, Context, CursorStyle, Decorations, Div, ElementInputHandler, EntityInputHandler,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PathBuilder, PathPromptOptions, Pixels, Point, ResizeEdge, ScrollDelta, ScrollEvent,
+    ScrollHandle, ShapedLine, SharedString, Stateful, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WindowControlArea,
 };
+use quickdev::adapters::emulator_installed;
+use quickdev::apps::discover_apps;
 use quickdev::config::SUPPORTED_EMULATORS;
 use quickdev::graph::{self, Graph, ItemRef, NodeKind, NODE_H, NODE_W};
 use quickdev::models::{AppEntry, TerminalEntry};
 use quickdev::parse::parse_shell_args;
 use quickdev::workspace::{self, ProjectView, Snapshot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
+
+const PICKER_FIELD: usize = usize::MAX;
+const MIN_ZOOM: f32 = 0.6;
+const MAX_ZOOM: f32 = 1.4;
+
+struct TextLayout {
+    line: ShapedLine,
+    bounds: Bounds<Pixels>,
+    scroll: Pixels,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -39,6 +57,11 @@ enum Confirm {
     DeregisterDelete,
 }
 
+enum Pending {
+    Prune(Vec<String>),
+    RemoveSelected(Vec<String>),
+}
+
 /// Running apps offered by Capture, with the ones ticked for adding.
 struct Capture {
     apps: Vec<AppEntry>,
@@ -56,11 +79,17 @@ pub struct QuickDevApp {
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
     form: Option<Form>,
     confirm: Option<Confirm>,
+    pending: Option<Pending>,
+    emulator_menu: Option<Vec<bool>>,
     capture: Option<Capture>,
     log: Vec<Line>,
     busy: bool,
     log_filter: Option<Level>,
     zoom: f32,
+    layouts: HashMap<usize, TextLayout>,
+    selecting: Option<usize>,
+    installed: Option<Vec<AppEntry>>,
+    project_scroll: ScrollHandle,
     font: Option<SharedString>,
     mono: Option<SharedString>,
     focus: FocusHandle,
@@ -90,11 +119,17 @@ impl QuickDevApp {
             drag: None,
             form: None,
             confirm: None,
+            pending: None,
+            emulator_menu: None,
             capture: None,
             log: vec![],
             busy: false,
             log_filter: None,
             zoom: 1.0,
+            layouts: HashMap::new(),
+            selecting: None,
+            installed: None,
+            project_scroll: ScrollHandle::new(),
             font: font.map(SharedString::from),
             mono: mono.map(SharedString::from),
             focus,
@@ -123,10 +158,12 @@ impl QuickDevApp {
         self.say(Level::Err, e);
     }
 
-    fn reload(&mut self) {
+    fn reload(&mut self) -> bool {
+        let mut loaded = true;
         match workspace::load_snapshot(&self.global_path) {
             Ok(snapshot) => self.snapshot = snapshot,
             Err(e) => {
+                loaded = false;
                 self.snapshot = Snapshot {
                     emulator: None,
                     projects: vec![],
@@ -146,6 +183,32 @@ impl QuickDevApp {
                 .map(|p| p.status.name.clone())
         });
         self.rebuild_graph();
+        loaded
+    }
+
+    fn refresh(&mut self) -> bool {
+        self.checked.clear();
+        self.confirm = None;
+        self.reload()
+    }
+
+    fn refresh_projects(&mut self) {
+        if self.refresh() {
+            self.say(Level::Ok, "Project list refreshed");
+        }
+    }
+
+    fn reload_selected(&mut self) {
+        if !self.refresh() {
+            return;
+        }
+        let Some(view) = self.current().cloned() else {
+            return;
+        };
+        match view.load_error {
+            Some(e) => self.fail(e),
+            None => self.say(Level::Ok, format!("Reloaded {}", view.status.name)),
+        }
     }
 
     fn rebuild_graph(&mut self) {
@@ -176,6 +239,34 @@ impl QuickDevApp {
         self.rebuild_graph();
     }
 
+    fn step_project(&mut self, back: bool) {
+        let projects = &self.snapshot.projects;
+        let at = projects
+            .iter()
+            .position(|p| Some(&p.status.name) == self.selected.as_ref())
+            .unwrap_or(0);
+        let next = if back {
+            at.saturating_sub(1)
+        } else {
+            (at + 1).min(projects.len().saturating_sub(1))
+        };
+        let Some(name) = projects.get(next).map(|p| p.status.name.clone()) else {
+            return;
+        };
+        if next != at {
+            self.select(name);
+            self.project_scroll.scroll_to_item(next);
+        }
+    }
+
+    fn zoom_to(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    fn step_zoom(&mut self, step: f32) {
+        self.zoom_to(((self.zoom + step) * 10.0).round() / 10.0);
+    }
+
     fn toggle(&mut self, item: ItemRef) {
         if !self.checked.remove(&item) {
             self.checked.insert(item);
@@ -200,6 +291,18 @@ impl QuickDevApp {
         let Some(view) = self.current().cloned() else {
             return;
         };
+        if workspace::config_changed(&view) {
+            self.refresh();
+            self.say(
+                Level::Warn,
+                format!(
+                    "{}: .quickdev.toml changed on disk and was reloaded. Nothing was launched; check it and try again.",
+                    view.status.name
+                ),
+            );
+            cx.notify();
+            return;
+        }
         let picked: Option<Vec<ItemRef>> =
             picked_only.then(|| self.checked.iter().copied().collect());
         let path = self.global_path.clone();
@@ -215,7 +318,7 @@ impl QuickDevApp {
             this.update(cx, |app, cx| {
                 app.busy = false;
                 match result {
-                    Ok(results) => {
+                    Ok(workspace::Launched { results, warning }) => {
                         let ok = results.iter().filter(|r| r.success).count();
                         app.say(
                             if ok == results.len() {
@@ -235,6 +338,9 @@ impl QuickDevApp {
                                     app.say(Level::Err, format!("  failed  {}: {e}", r.label))
                                 }
                             }
+                        }
+                        if let Some(warning) = warning {
+                            app.say(Level::Warn, warning);
                         }
                         if !dry_run {
                             app.reload();
@@ -336,12 +442,12 @@ impl QuickDevApp {
             .snapshot
             .projects
             .iter()
-            .filter(|p| !p.status.is_healthy())
+            .filter(|p| !p.status.is_healthy() || p.load_error.is_some())
             .map(|p| {
                 format!(
                     "{} ({})",
                     p.status.name,
-                    p.status.issue().unwrap_or("unhealthy")
+                    p.status.issue().unwrap_or("config error")
                 )
             })
             .collect();
@@ -369,6 +475,54 @@ impl QuickDevApp {
         }
     }
 
+    fn ask_prune(&mut self) {
+        if !self.reload() {
+            return;
+        }
+        let names: Vec<String> = self
+            .snapshot
+            .projects
+            .iter()
+            .filter(|p| !p.status.is_healthy())
+            .map(|p| p.status.name.clone())
+            .collect();
+        if names.is_empty() {
+            self.say(Level::Ok, "Nothing to prune");
+        } else {
+            self.pending = Some(Pending::Prune(names));
+        }
+    }
+
+    fn ask_remove(&mut self) {
+        let Some(config) = self.current().and_then(|v| v.config.as_ref()) else {
+            return;
+        };
+        let names = config
+            .terminals
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.checked.contains(&ItemRef::Terminal(*i)))
+            .map(|(_, t)| t.name.clone())
+            .chain(
+                config
+                    .applications
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.checked.contains(&ItemRef::App(*i)))
+                    .map(|(_, a)| a.name.clone()),
+            )
+            .collect();
+        self.pending = Some(Pending::RemoveSelected(names));
+    }
+
+    fn confirm_pending(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Prune(_)) => self.run_prune(),
+            Some(Pending::RemoveSelected(_)) => self.remove_checked(),
+            None => {}
+        }
+    }
+
     fn run_prune(&mut self) {
         match workspace::prune(&self.global_path) {
             Ok(removed) if removed.is_empty() => self.say(Level::Ok, "Nothing to prune"),
@@ -383,19 +537,22 @@ impl QuickDevApp {
         }
     }
 
-    fn cycle_emulator(&mut self) {
-        let mut options: Vec<Option<&str>> = vec![None];
-        options.extend(SUPPORTED_EMULATORS.iter().map(|e| Some(*e)));
-        let pos = options
-            .iter()
-            .position(|o| *o == self.snapshot.emulator.as_deref())
-            .unwrap_or(0);
-        let next = options[(pos + 1) % options.len()];
-        match workspace::set_emulator(&self.global_path, next) {
+    fn open_emulator_menu(&mut self) {
+        self.emulator_menu = Some(
+            SUPPORTED_EMULATORS
+                .iter()
+                .map(|e| emulator_installed(e))
+                .collect(),
+        );
+    }
+
+    fn set_emulator(&mut self, emulator: Option<&str>) {
+        self.emulator_menu = None;
+        match workspace::set_emulator(&self.global_path, emulator) {
             Ok(()) => {
                 self.say(
                     Level::Ok,
-                    format!("emulator = {}", next.unwrap_or("auto-detect")),
+                    format!("emulator = {}", emulator.unwrap_or("auto-detect")),
                 );
                 self.reload();
             }
@@ -465,7 +622,7 @@ impl QuickDevApp {
     }
 
     fn submit_form(&mut self) {
-        let Some(form) = self.form.take() else {
+        let Some(mut form) = self.form.take() else {
             return;
         };
         let result = match form.kind {
@@ -532,49 +689,185 @@ impl QuickDevApp {
                 self.reload();
             }
             Err(e) => {
-                self.fail(e);
+                self.fail(e.clone());
+                form.error = Some(e);
                 self.form = Some(form);
             }
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        let command = (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt;
         if ks.key == "escape" {
-            self.form = None;
-            self.confirm = None;
-            self.capture = None;
-            cx.notify();
+            self.dismiss();
+        } else if self.pending.is_some() || self.emulator_menu.is_some() {
             return;
-        }
-        if self.capture.is_some() {
-            if ks.key == "enter" {
-                self.submit_capture();
-                cx.notify();
+        } else if self.capture.is_some() {
+            if ks.key != "enter" {
+                return;
             }
+            self.submit_capture();
+        } else if self.form.is_some() {
+            if !self.form_key(ev, command, cx) {
+                return;
+            }
+            window.notify_text_input_changed(&self.focus);
+        } else {
+            match ks.key.as_str() {
+                "up" if !command => self.step_project(true),
+                "down" if !command => self.step_project(false),
+                "r" if command => self.refresh_projects(),
+                "enter" if command => {
+                    if !self.busy && self.current().is_some_and(|v| v.config.is_some()) {
+                        self.run_launch(false, false, cx);
+                    }
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn dismiss(&mut self) {
+        if self.emulator_menu.take().is_some() {
             return;
         }
+        if let Some(form) = self.form.as_mut() {
+            if form.picker.take().is_some() || std::mem::take(&mut form.open) {
+                return;
+            }
+        }
+        self.pending = None;
+        self.form = None;
+        self.confirm = None;
+        self.capture = None;
+    }
+
+    fn form_key(&mut self, ev: &KeyDownEvent, command: bool, cx: &mut Context<Self>) -> bool {
+        let ks = &ev.keystroke;
+        let Some(form) = self.form.as_mut() else {
+            return false;
+        };
+        if ks.key == "enter" {
+            if let Some(filter) = &form.picker {
+                let first = self.installed.as_deref().and_then(|apps| {
+                    matching_apps(apps, &filter.value)
+                        .first()
+                        .map(|a| (*a).clone())
+                });
+                if let Some(app) = first {
+                    form.use_app(&app);
+                }
+            } else if !std::mem::take(&mut form.open) {
+                self.submit_form();
+            }
+            return true;
+        }
+        if ks.key == "tab" {
+            form.error = None;
+            if form.picker.is_none() {
+                form.next(ks.modifiers.shift);
+            }
+            return true;
+        }
+        if matches!(ks.key.as_str(), "up" | "down") {
+            if form.picker.is_none() {
+                form.cycle(ks.key == "up");
+            }
+            return true;
+        }
+        let Some(field) = form.focused_mut() else {
+            return false;
+        };
+        let extend = ks.modifiers.shift;
+        match ks.key.as_str() {
+            "backspace" => field.delete(true),
+            "delete" => field.delete(false),
+            "left" if ks.modifiers.platform => field.move_by(Motion::Home, extend),
+            "right" if ks.modifiers.platform => field.move_by(Motion::End, extend),
+            "left" => field.move_by(Motion::Left, extend),
+            "right" => field.move_by(Motion::Right, extend),
+            "home" => field.move_by(Motion::Home, extend),
+            "end" => field.move_by(Motion::End, extend),
+            "a" if command => field.select_all(),
+            "c" | "x" if command => {
+                if !field.selected().is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(field.selected().to_string()));
+                    if ks.key == "x" {
+                        field.delete(true);
+                    }
+                }
+            }
+            "v" if command => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    field.replace(None, &text);
+                }
+            }
+            _ => return false,
+        }
+        form.error = None;
+        true
+    }
+
+    fn focused_field(&self) -> Option<&Field> {
+        self.form.as_ref()?.focused()
+    }
+
+    fn edit_field(&mut self) -> Option<&mut Field> {
+        let form = self.form.as_mut()?;
+        form.error = None;
+        form.focused_mut()
+    }
+
+    fn focused_layout(&self) -> Option<&TextLayout> {
+        let form = self.form.as_ref()?;
+        let id = if form.picker.is_some() {
+            PICKER_FIELD
+        } else {
+            form.active
+        };
+        self.layouts.get(&id)
+    }
+
+    fn point_at(&mut self, id: usize, position: Point<Pixels>, extend: bool) {
+        let Some(layout) = self.layouts.get(&id) else {
+            return;
+        };
+        let index = layout
+            .line
+            .closest_index_for_x(position.x - layout.bounds.left() + layout.scroll);
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        let command = ks.modifiers.control || ks.modifiers.platform;
-        match ks.key.as_str() {
-            "enter" => self.submit_form(),
-            "tab" => form.next(ks.modifiers.shift),
-            "backspace" => form.backspace(),
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    form.push(&text);
-                }
-            }
-            _ if !command => {
-                if let Some(text) = &ks.key_char {
-                    form.push(text);
-                }
-            }
-            _ => {}
+        if id != PICKER_FIELD {
+            form.active = id;
+            form.open = false;
         }
-        cx.notify();
+        if let Some(field) = form.focused_mut() {
+            field.place(index, extend);
+        }
+    }
+
+    fn open_app_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        form.picker = Some(filter_field());
+        form.error = None;
+        cx.spawn(async move |this, cx| {
+            let apps = cx
+                .background_executor()
+                .spawn(async move { discover_apps() })
+                .await;
+            this.update(cx, |app, cx| {
+                app.installed = Some(apps);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn copy_log(&self, cx: &mut Context<Self>) {
@@ -683,6 +976,144 @@ fn lift(a: f32, y: f32, blur: f32) -> Vec<BoxShadow> {
     }]
 }
 
+fn text_action(
+    id: &'static str,
+    glyph: Option<&'static str>,
+    label: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .text_color(c(theme::INK_SOFT))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(theme::SAND)))
+        .when_some(glyph, |d, g| d.child(icon(g, 13., theme::INK_SOFT)))
+        .child(label)
+}
+
+fn resize_handles(window: &Window) -> Vec<AnyElement> {
+    if !cfg!(target_os = "linux")
+        || !matches!(window.window_decorations(), Decorations::Client { .. })
+        || window.is_maximized()
+        || window.is_fullscreen()
+    {
+        return vec![];
+    }
+    const SIDE: f32 = 5.;
+    const CORNER: f32 = 10.;
+    let handle = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
+        div()
+            .id(id)
+            .absolute()
+            .occlude()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(edge);
+            })
+    };
+    let corner = |id, edge, cursor| handle(id, edge, cursor).size(px(CORNER));
+    use CursorStyle::{
+        ResizeLeftRight, ResizeUpDown, ResizeUpLeftDownRight, ResizeUpRightDownLeft,
+    };
+    [
+        handle("resize-top", ResizeEdge::Top, ResizeUpDown)
+            .top_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(SIDE)),
+        handle("resize-bottom", ResizeEdge::Bottom, ResizeUpDown)
+            .bottom_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(SIDE)),
+        handle("resize-left", ResizeEdge::Left, ResizeLeftRight)
+            .left_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(SIDE)),
+        handle("resize-right", ResizeEdge::Right, ResizeLeftRight)
+            .right_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(SIDE)),
+        corner("resize-tl", ResizeEdge::TopLeft, ResizeUpLeftDownRight)
+            .top_0()
+            .left_0(),
+        corner("resize-tr", ResizeEdge::TopRight, ResizeUpRightDownLeft)
+            .top_0()
+            .right_0(),
+        corner("resize-bl", ResizeEdge::BottomLeft, ResizeUpRightDownLeft)
+            .bottom_0()
+            .left_0(),
+        corner("resize-br", ResizeEdge::BottomRight, ResizeUpLeftDownRight)
+            .bottom_0()
+            .right_0(),
+    ]
+    .into_iter()
+    .map(IntoElement::into_any_element)
+    .collect()
+}
+
+fn menu_panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(4.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c(theme::SAGE_LINE))
+        .bg(c(theme::PAPER))
+        .shadow(lift(0.25, 4., 12.))
+}
+
+fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    note: &'static str,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .px(px(10.))
+        .py(px(5.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(c(theme::SAGE)))
+        .when(!selected, |d| d.hover(|s| s.bg(c(theme::SAND))))
+        .child(div().min_w_0().truncate().child(label.into()))
+        .child(div().flex_none().text_size(px(11.)).child(note))
+}
+
+fn field_box(id: SharedString, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .h(px(36.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c(if active { theme::OLIVE } else { theme::CONTROL }))
+        .when(active, |d| d.shadow(ring(theme::SAGE, 2.)))
+        .bg(c(theme::PAPER))
+}
+
 fn kind_icon(kind: NodeKind) -> (&'static str, u32, u32) {
     match kind {
         NodeKind::Project => ("zap", theme::INK, theme::PAPER),
@@ -728,15 +1159,23 @@ fn count(n: usize, word: &str) -> String {
 
 impl Render for QuickDevApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let overlay = match (&self.form, &self.capture) {
-            (Some(f), _) => Some(self.form_overlay(f, cx).into_any_element()),
-            (None, Some(cap)) => Some(self.capture_overlay(cap, cx).into_any_element()),
-            _ => None,
+        let overlay = if let Some(f) = &self.form {
+            Some(self.form_overlay(f, cx).into_any_element())
+        } else if let Some(cap) = &self.capture {
+            Some(self.capture_overlay(cap, cx).into_any_element())
+        } else if let Some(pending) = &self.pending {
+            Some(self.pending_overlay(pending, cx).into_any_element())
+        } else {
+            self.emulator_menu
+                .as_ref()
+                .map(|installed| self.emulator_overlay(installed, cx).into_any_element())
         };
         div()
             .id("root")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            .on_key_down(
+                cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -763,6 +1202,7 @@ impl Render for QuickDevApp {
                     ),
             )
             .children(overlay)
+            .children(resize_handles(window))
     }
 }
 
@@ -983,7 +1423,13 @@ impl QuickDevApp {
                         let cwd = std::env::current_dir()
                             .map(|p| p.to_string_lossy().to_string())
                             .unwrap_or_default();
-                        this.form = Some(Form::add_project(&cwd));
+                        let projects = this
+                            .snapshot
+                            .projects
+                            .iter()
+                            .map(|p| p.status.name.clone())
+                            .collect();
+                        this.form = Some(Form::add_project(&cwd, projects));
                         cx.notify();
                     })),
             )
@@ -991,12 +1437,20 @@ impl QuickDevApp {
                 div()
                     .px(px(4.))
                     .flex()
+                    .items_center()
                     .justify_between()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(theme::INK_SOFT))
-                    .child("Projects")
-                    .child(self.snapshot.projects.len().to_string()),
+                    .child(format!("Projects ({})", self.snapshot.projects.len()))
+                    .child(
+                        text_action("refresh-projects", None, "Refresh").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.refresh_projects();
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
             .child(
                 div()
@@ -1004,6 +1458,7 @@ impl QuickDevApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.project_scroll)
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -1029,7 +1484,7 @@ impl QuickDevApp {
                             .gap(px(8.))
                             .child(tool("prune", "scissors", "Prune").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.run_prune();
+                                    this.ask_prune();
                                     cx.notify();
                                 },
                             )))
@@ -1057,7 +1512,7 @@ impl QuickDevApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(c(theme::SAND)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_emulator();
+                                this.open_emulator_menu();
                                 cx.notify();
                             }))
                             .child(icon("monitor", 16., theme::INK))
@@ -1143,10 +1598,23 @@ impl QuickDevApp {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::BOLD)
-                            .truncate()
-                            .child(view.status.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(view.status.name.clone()),
+                            )
+                            .child(text_action("reload-project", None, "Reload").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reload_selected();
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     .child(
                         div()
@@ -1466,6 +1934,15 @@ impl QuickDevApp {
             .border_t_1()
             .border_b_1()
             .border_color(c(theme::STONE))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let step = match ev.delta {
+                    ScrollDelta::Lines(d) if d.y != 0. => 0.1 * d.y.signum(),
+                    ScrollDelta::Lines(_) => 0.,
+                    ScrollDelta::Pixels(d) => f32::from(d.y) / 500.,
+                };
+                this.zoom_to(this.zoom + step);
+                cx.notify();
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, _| {
@@ -1575,8 +2052,7 @@ impl QuickDevApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(zoom_button("zoom-out", "minus").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.zoom = ((this.zoom - 0.1) * 10.0).round() / 10.0;
-                            this.zoom = this.zoom.max(0.6);
+                            this.step_zoom(-0.1);
                             cx.notify();
                         },
                     )))
@@ -1595,8 +2071,7 @@ impl QuickDevApp {
                     )
                     .child(zoom_button("zoom-in", "plus").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.zoom = ((this.zoom + 0.1) * 10.0).round() / 10.0;
-                            this.zoom = this.zoom.min(1.4);
+                            this.step_zoom(0.1);
                             cx.notify();
                         },
                     )))
@@ -1759,7 +2234,7 @@ impl QuickDevApp {
                             Look::Danger,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.remove_checked();
+                            this.ask_remove();
                             cx.notify();
                         })),
                     ),
@@ -1831,23 +2306,6 @@ impl QuickDevApp {
                     )
             })
             .collect::<Vec<_>>();
-        let text_action = |id: &'static str, glyph: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(5.))
-                .text_size(px(12.))
-                .text_color(c(theme::INK_SOFT))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::SAND)))
-                .child(icon(glyph, 13., theme::INK_SOFT))
-                .child(label)
-        };
-
         div()
             .h(px(198.))
             .flex_none()
@@ -1887,15 +2345,17 @@ impl QuickDevApp {
                     )
                     .child(div().flex_1())
                     .child(
-                        text_action("copy-log", "copy", "Copy")
+                        text_action("copy-log", Some("copy"), "Copy")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_log(cx))),
                     )
-                    .child(text_action("clear-log", "x", "Clear").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.log.clear();
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        text_action("clear-log", Some("x"), "Clear").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.log.clear();
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
             .child(
                 div()
@@ -1921,27 +2381,299 @@ impl QuickDevApp {
             )
     }
 
-    fn form_overlay(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
+    fn text_input(
+        &self,
+        id: usize,
+        field: &Field,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let value = SharedString::from(field.value.replace(['\n', '\r'], " "));
+        let hint = field.hint;
+        let (cursor, selection, marked) = (field.cursor, field.selection(), field.marked.clone());
+        let previous = self.layouts.get(&id).map_or(px(0.), |l| l.scroll);
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let line = canvas(
+            move |bounds, window, _| {
+                let style = window.text_style();
+                let (text, color) = if value.is_empty() {
+                    (SharedString::from(hint), theme::INK_SOFT)
+                } else {
+                    (value, theme::INK)
+                };
+                let run = TextRun {
+                    len: text.len(),
+                    font: style.font(),
+                    color: c(color).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs: Vec<TextRun> = match marked {
+                    Some(marked) => [
+                        (marked.start, false),
+                        (marked.len(), true),
+                        (text.len() - marked.end, false),
+                    ]
+                    .into_iter()
+                    .filter(|(len, _)| *len > 0)
+                    .map(|(len, underlined)| TextRun {
+                        len,
+                        underline: underlined.then(|| UnderlineStyle {
+                            color: Some(run.color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        ..run.clone()
+                    })
+                    .collect(),
+                    None => vec![run],
+                };
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let end = text.len();
+                let line = window
+                    .text_system()
+                    .shape_line(text, font_size, &runs, None);
+                let scroll = if active {
+                    let room = bounds.size.width - px(2.);
+                    let caret = line.x_for_index(cursor);
+                    previous
+                        .min(line.x_for_index(end) - room)
+                        .min(caret)
+                        .max(caret - room)
+                        .max(px(0.))
+                } else {
+                    px(0.)
+                };
+                (line, scroll)
+            },
+            move |bounds, (line, scroll), window, cx| {
+                if active {
+                    window.handle_input(
+                        &focus,
+                        ElementInputHandler::new(bounds, entity.clone()),
+                        cx,
+                    );
+                }
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    let origin = point(bounds.left() - scroll, bounds.top());
+                    let x = |index| origin.x + line.x_for_index(index);
+                    if active && !selection.is_empty() {
+                        window.paint_quad(fill(
+                            Bounds::from_corners(
+                                point(x(selection.start), bounds.top()),
+                                point(x(selection.end), bounds.bottom()),
+                            ),
+                            c(theme::SAGE),
+                        ));
+                    }
+                    line.paint(
+                        origin,
+                        bounds.size.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
+                    if active && selection.is_empty() {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x(cursor), bounds.top()),
+                                size(px(1.5), bounds.size.height),
+                            ),
+                            c(theme::OLIVE),
+                        ));
+                    }
+                });
+                entity.update(cx, |app, _| {
+                    app.layouts.insert(
+                        id,
+                        TextLayout {
+                            line,
+                            bounds,
+                            scroll,
+                        },
+                    );
+                });
+            },
+        )
+        .w_full()
+        .h(px(20.));
+
+        field_box(SharedString::from(format!("field-{id}")), active)
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.point_at(id, ev.position, ev.modifiers.shift);
+                    this.selecting = Some(id);
+                    window.notify_text_input_changed(&this.focus);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                if this.selecting == Some(id) && ev.dragging() {
+                    this.point_at(id, ev.position, true);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = None),
+            )
+            .child(line)
+    }
+
+    fn choice_input(
+        &self,
+        index: usize,
+        field: &Field,
+        active: bool,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let none = field.hint;
+        let label = if field.value.is_empty() {
+            none.to_string()
+        } else {
+            field.value.clone()
+        };
+        let trigger = field_box(SharedString::from(format!("choice-{index}")), active)
+            .cursor_pointer()
+            .gap(px(8.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = this.form.as_mut() {
+                    form.open = !(form.open && form.active == index);
+                    form.active = index;
+                }
+                cx.notify();
+            }))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(icon("chevron-down", 14., theme::INK_SOFT));
+        let options = std::iter::once(String::new()).chain(field.choices.iter().flatten().cloned());
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(div().flex().child(trigger))
+            .when(open, |d| {
+                let rows = options.enumerate().map(|(n, option)| {
+                    let selected = option == field.value;
+                    let shown = if option.is_empty() {
+                        none.to_string()
+                    } else {
+                        option.clone()
+                    };
+                    menu_row(
+                        SharedString::from(format!("choice-{index}-{n}")),
+                        shown,
+                        "",
+                        selected,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.fields[index].set(option.clone());
+                            form.open = false;
+                            form.error = None;
+                        }
+                        cx.notify();
+                    }))
+                });
+                d.child(
+                    menu_panel()
+                        .id("choices")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+            })
+    }
+
+    fn app_picker(&self, filter: &Field, cx: &mut Context<Self>) -> Div {
+        let input = self.text_input(PICKER_FIELD, filter, true, cx);
+        let found = self
+            .installed
+            .as_deref()
+            .map(|apps| matching_apps(apps, &filter.value));
+        let note = match &found {
+            None => Some("Looking for applications…"),
+            Some(found) if found.is_empty() => Some("No installed application matches."),
+            Some(_) => None,
+        };
+        let rows = found
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let app = a.clone();
+                div()
+                    .id(SharedString::from(format!("installed-{i}")))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(i == 0, |d| d.bg(c(theme::SAGE)))
+                    .when(i > 0, |d| d.hover(|s| s.bg(c(theme::SAND))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.use_app(&app);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(a.name.clone()),
+                    )
+                    .child(
+                        self.mono_text(quickdev::ui::tilde(&a.path))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .truncate(),
+                    )
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().flex().child(input))
+            .children(note.map(|n| div().text_color(c(theme::INK_SOFT)).child(n)))
+            .child(
+                div()
+                    .id("installed-list")
+                    .h(px(240.))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+    }
+
+    fn form_fields(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let fields = form.fields.iter().enumerate().map(|(i, f)| {
             let active = i == form.active;
-            let value = if f.value.is_empty() {
-                div().text_color(c(theme::INK_SOFT)).child(f.hint)
+            let input = if f.choices.is_some() {
+                self.choice_input(i, f, active, active && form.open, cx)
+                    .into_any_element()
             } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .child(div().truncate().child(f.value.clone()))
-                    .when(active, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .ml_px()
-                                .w(px(1.5))
-                                .h(px(16.))
-                                .bg(c(theme::OLIVE)),
-                        )
-                    })
+                self.text_input(i, f, active, cx).into_any_element()
             };
             div()
                 .flex()
@@ -1957,29 +2689,7 @@ impl QuickDevApp {
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("field-{i}")))
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(36.))
-                                .px(px(12.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(c(if active { theme::OLIVE } else { theme::CONTROL }))
-                                .when(active, |d| d.shadow(ring(theme::SAGE, 2.)))
-                                .bg(c(theme::PAPER))
-                                .cursor_text()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(form) = this.form.as_mut() {
-                                        form.active = i;
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(value),
-                        )
+                        .child(input)
                         .when(f.browse.is_some(), |d| {
                             d.child(
                                 button(
@@ -1994,7 +2704,29 @@ impl QuickDevApp {
                         }),
                 )
         });
+        div().flex().flex_col().gap(px(16.)).children(fields).when(
+            form.kind == FormKind::App,
+            |d| {
+                d.child(
+                    div().flex().child(
+                        button(
+                            "pick-app",
+                            Some("monitor"),
+                            "Choose installed app…",
+                            Look::Secondary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_app_picker(cx);
+                            cx.notify();
+                        })),
+                    ),
+                )
+            },
+        )
+    }
 
+    fn form_overlay(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
+        let picking = form.picker.is_some();
         let save_label = match (form.kind, form.editing.is_some()) {
             (FormKind::Project, _) => "Register",
             (_, true) => "Save",
@@ -2015,9 +2747,29 @@ impl QuickDevApp {
                     div()
                         .text_size(px(18.))
                         .font_weight(FontWeight::BOLD)
-                        .child(form.title),
+                        .child(if picking {
+                            "Installed applications"
+                        } else {
+                            form.title
+                        }),
                 )
-                .children(fields)
+                .child(match &form.picker {
+                    Some(filter) => self.app_picker(filter, cx),
+                    None => self.form_fields(form, cx),
+                })
+                .children(form.error.clone().map(|error| {
+                    div()
+                        .id("form-error")
+                        .w_full()
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c(theme::ERR))
+                        .text_size(px(12.5))
+                        .child(error)
+                }))
                 .child(
                     div()
                         .pt(px(4.))
@@ -2028,27 +2780,145 @@ impl QuickDevApp {
                             div()
                                 .text_size(px(12.))
                                 .text_color(c(theme::INK_SOFT))
-                                .child("Tab next field · Enter save · Esc cancel"),
+                                .child(if picking {
+                                    "Enter choose first match · Esc back"
+                                } else {
+                                    "Tab next field · Enter save · Esc cancel"
+                                }),
                         )
                         .child(
                             div()
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    button("form-cancel", None, "Cancel", Look::Secondary)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.form = None;
+                                    button(
+                                        "form-cancel",
+                                        None,
+                                        if picking { "Back" } else { "Cancel" },
+                                        Look::Secondary,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if let Some(form) = this.form.as_mut() {
+                                                form.open = false;
+                                            }
+                                            this.dismiss();
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
-                                .child(
-                                    button("form-save", None, save_label, Look::Primary).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.submit_form();
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ),
+                                .when(!picking, |d| {
+                                    d.child(
+                                        button("form-save", None, save_label, Look::Primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_form();
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        ),
+                ),
+        )
+    }
+
+    fn emulator_overlay(&self, installed: &[bool], cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.snapshot.emulator.as_deref();
+        let options = std::iter::once((None, "")).chain(
+            SUPPORTED_EMULATORS
+                .iter()
+                .zip(installed)
+                .map(|(e, found)| (Some(*e), if *found { "installed" } else { "not found" })),
+        );
+        let rows = options.map(|(value, note)| {
+            menu_row(
+                SharedString::from(format!("emulator-{}", value.unwrap_or("auto"))),
+                value.unwrap_or("auto"),
+                note,
+                value == current,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_emulator(value);
+                cx.notify();
+            }))
+        });
+        div()
+            .id("emulator-scrim")
+            .absolute()
+            .size_full()
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.emulator_menu = None;
+                cx.notify();
+            }))
+            .child(
+                menu_panel()
+                    .absolute()
+                    .left(px(14.))
+                    .bottom(px(52.))
+                    .w(px(216.))
+                    .children(rows),
+            )
+    }
+
+    fn pending_overlay(&self, pending: &Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, action, names) = match pending {
+            Pending::Prune(names) => (
+                format!(
+                    "Prune {} with a missing directory or config?",
+                    count(names.len(), "project")
+                ),
+                "Prune",
+                names,
+            ),
+            Pending::RemoveSelected(names) => (
+                format!("Remove {} from this project?", count(names.len(), "item")),
+                "Remove",
+                names,
+            ),
+        };
+        modal_backdrop().child(
+            div()
+                .w(px(460.))
+                .p(px(26.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .rounded(px(14.))
+                .bg(c(theme::PAPER))
+                .shadow(lift(0.4, 24., 48.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id("pending-names")
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .children(names.iter().map(|n| div().child(n.clone()))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            button("pending-cancel", None, "Cancel", Look::Secondary).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pending = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("pending-yes", Some("trash"), action, Look::Danger).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.confirm_pending();
+                                    cx.notify();
+                                }),
+                            ),
                         ),
                 ),
         )
@@ -2220,16 +3090,145 @@ impl QuickDevApp {
                     Ok(Some(value)) => {
                         if let Some(field) = app.form.as_mut().and_then(|f| f.fields.get_mut(index))
                         {
-                            field.value = value;
+                            field.set(value);
+                        }
+                        if let Some(form) = app.form.as_mut() {
+                            form.error = None;
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => app.fail(e),
+                    Err(e) => {
+                        if let Some(form) = app.form.as_mut() {
+                            form.error = Some(e.clone());
+                        }
+                        app.fail(e);
+                    }
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+}
+
+impl EntityInputHandler for QuickDevApp {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let field = self.focused_field()?;
+        let bytes = field.byte_offset(range.start)..field.byte_offset(range.end);
+        adjusted.replace(field.utf16_offset(bytes.start)..field.utf16_offset(bytes.end));
+        field.value.get(bytes).map(str::to_string)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let field = self.focused_field()?;
+        let selection = field.selection();
+        Some(UTF16Selection {
+            range: field.utf16_offset(selection.start)..field.utf16_offset(selection.end),
+            reversed: field.cursor < field.anchor,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let field = self.focused_field()?;
+        let marked = field.marked.as_ref()?;
+        Some(field.utf16_offset(marked.start)..field.utf16_offset(marked.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.form.as_mut().and_then(Form::focused_mut) {
+            field.marked = None;
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.edit_field() {
+            let range = range.map(|r| field.byte_offset(r.start)..field.byte_offset(r.end));
+            field.replace(range, text);
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.edit_field() {
+            let range = range.map(|r| field.byte_offset(r.start)..field.byte_offset(r.end));
+            field.mark(range, text, selected);
+            cx.notify();
+        }
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.edit_field() {
+            let bytes = field.byte_offset(range.start)..field.byte_offset(range.end);
+            field.select(bytes);
+            cx.notify();
+        }
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let field = self.focused_field()?;
+        Some(field.utf16_offset(field.value.len()))
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let field = self.focused_field()?;
+        let layout = self.focused_layout()?;
+        let x = |units| {
+            bounds.left() - layout.scroll + layout.line.x_for_index(field.byte_offset(units))
+        };
+        Some(Bounds::from_corners(
+            point(x(range.start), bounds.top()),
+            point(x(range.end), bounds.bottom()),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        position: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let field = self.focused_field()?;
+        let layout = self.focused_layout()?;
+        let index = layout
+            .line
+            .closest_index_for_x(position.x - layout.bounds.left() + layout.scroll);
+        Some(field.utf16_offset(index))
     }
 }
