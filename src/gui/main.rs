@@ -30,12 +30,16 @@ fn with_missing(current: &OsStr, extra: impl IntoIterator<Item = PathBuf>) -> Ve
 }
 
 fn extend_path() {
+    if cfg!(target_os = "windows") {
+        return;
+    }
     let current = std::env::var_os("PATH").unwrap_or_default();
     let extra = dirs::home_dir()
         .into_iter()
         .flat_map(|home| [home.join(".local/bin"), home.join(".cargo/bin")])
-        .chain(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from))
-        .filter(|dir| dir.is_dir());
+        .chain([PathBuf::from("/usr/local/bin")])
+        .chain(cfg!(target_os = "macos").then(|| PathBuf::from("/opt/homebrew/bin")))
+        .filter(|dir| dir.is_absolute() && dir.is_dir());
     if let Ok(path) = std::env::join_paths(with_missing(&current, extra)) {
         std::env::set_var("PATH", path);
     }
