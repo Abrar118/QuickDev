@@ -1,8 +1,6 @@
 use crate::adapters::resolve_command;
-use crate::config::{is_supported_emulator, json_string, launch_names, parse_groups, Groups};
-use crate::launch::{
-    normalize_path, resolve_existing_terminal_path, resolve_terminal_path, KNOWN_PLACEHOLDERS,
-};
+use crate::config::{is_supported_emulator, json_string};
+use crate::launch::{normalize_path, resolve_terminal_path, KNOWN_PLACEHOLDERS};
 use crate::models::{AppEntry, ProjectConfig, TerminalEntry};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -110,7 +108,7 @@ pub fn validate_project_config(config: &ProjectConfig, project_root: &Path) -> V
     // are caught, since nothing stops a user from writing the file directly.
     for term in &config.terminals {
         let checked = validate_terminal_entry(term, project_root)
-            .and_then(|()| resolve_existing_terminal_path(project_root, &term.path));
+            .and_then(|()| crate::launch::resolve_existing_terminal_path(project_root, &term.path));
         if let Err(e) = checked {
             errors.push(format!("terminal '{}': {e}", term.name));
         }
@@ -178,10 +176,10 @@ pub fn validate_config_file(
     if let Ok(document) = content.parse::<toml::Table>() {
         report.warnings.extend(unknown_key_warnings(&document));
     }
-    match parse_groups(&content) {
+    match crate::config::parse_groups(&content) {
         Ok(groups) => {
-            let no_groups = Groups::new();
-            let items = launch_names(config, &no_groups);
+            let no_groups = crate::config::Groups::new();
+            let items = crate::config::launch_names(config, &no_groups);
             for (group, members) in &groups {
                 for member in members.iter().filter(|m| !items.contains(m.as_str())) {
                     report
