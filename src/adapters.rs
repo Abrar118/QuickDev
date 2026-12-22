@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -137,11 +137,16 @@ pub fn find_app_bundle(binary: &Path, bundle_name: &str, home: Option<&Path>) ->
     .find(|bundle| bundle.is_dir())
 }
 
-pub fn open_bundle_args(bundle: &Path, args: &[&str]) -> Vec<OsString> {
-    ["-n".into(), "-a".into(), bundle.into(), "--args".into()]
-        .into_iter()
-        .chain(args.iter().map(OsString::from))
-        .collect()
+pub fn open_bundle_args(bundle: &Path, path: Option<&OsStr>, args: &[&str]) -> Vec<OsString> {
+    let mut open_args: Vec<OsString> = vec!["-n".into(), "-a".into(), bundle.into()];
+    if let Some(path) = path {
+        let mut pair = OsString::from("PATH=");
+        pair.push(path);
+        open_args.extend(["--env".into(), pair]);
+    }
+    open_args.push("--args".into());
+    open_args.extend(args.iter().map(OsString::from));
+    open_args
 }
 
 /// Resolve the kitty executable to invoke: `PATH` first, then (on macOS) the

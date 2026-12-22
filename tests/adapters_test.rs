@@ -194,6 +194,7 @@ fn open_starts_a_new_instance_and_forwards_arguments() {
 
     let args = open_bundle_args(
         std::path::Path::new("/Applications/kitty.app"),
+        Some(std::ffi::OsStr::new("/opt/node/bin:/usr/bin")),
         &["-d", "/srv", "/bin/zsh"],
     );
     assert_eq!(
@@ -202,6 +203,8 @@ fn open_starts_a_new_instance_and_forwards_arguments() {
             "-n",
             "-a",
             "/Applications/kitty.app",
+            "--env",
+            "PATH=/opt/node/bin:/usr/bin",
             "--args",
             "-d",
             "/srv",

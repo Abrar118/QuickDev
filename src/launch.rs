@@ -36,7 +36,11 @@ pub fn start_terminal(binary: &str, bundle_name: &str, args: &[&str]) -> Result<
         let home = dirs::home_dir();
         if let Some(bundle) = find_app_bundle(Path::new(binary), bundle_name, home.as_deref()) {
             let output = Command::new("open")
-                .args(open_bundle_args(&bundle, args))
+                .args(open_bundle_args(
+                    &bundle,
+                    std::env::var_os("PATH").as_deref(),
+                    args,
+                ))
                 .output()
                 .map_err(|e| e.to_string())?;
             return if output.status.success() {
