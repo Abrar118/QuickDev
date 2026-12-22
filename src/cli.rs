@@ -218,7 +218,11 @@ fn project_candidates() -> Vec<CompletionCandidate> {
     global
         .projects
         .into_iter()
-        .map(|p| CompletionCandidate::new(p.name).help(Some(p.path.into())))
+        .filter(|p| is_printable(&p.name))
+        .map(|p| {
+            let path = crate::fzf::sanitize_row(&p.path);
+            CompletionCandidate::new(p.name).help(Some(path.into()))
+        })
         .collect()
 }
 
@@ -256,9 +260,13 @@ fn launch_name_candidates(project: Option<&str>) -> Vec<CompletionCandidate> {
     let groups = load_groups(&path).unwrap_or_default();
     launch_names(&config, &groups)
         .into_iter()
-        .filter(|name| !name.chars().any(char::is_control))
+        .filter(|name| is_printable(name))
         .map(CompletionCandidate::new)
         .collect()
+}
+
+fn is_printable(value: &str) -> bool {
+    !value.chars().any(char::is_control)
 }
 
 fn emulator_candidates() -> Vec<CompletionCandidate> {
@@ -283,6 +291,7 @@ fn current_project_items(
         .map(names)
         .unwrap_or_default()
         .into_iter()
+        .filter(|name| is_printable(name))
         .map(CompletionCandidate::new)
         .collect()
 }
