@@ -442,12 +442,12 @@ impl QuickDevApp {
             .snapshot
             .projects
             .iter()
-            .filter(|p| !p.status.is_healthy())
+            .filter(|p| !p.status.is_healthy() || p.load_error.is_some())
             .map(|p| {
                 format!(
                     "{} ({})",
                     p.status.name,
-                    p.status.issue().unwrap_or("unhealthy")
+                    p.status.issue().unwrap_or("config error")
                 )
             })
             .collect();
