@@ -2,10 +2,12 @@ use crate::form::{browsed_value, Browse, Form, FormKind};
 use crate::theme::{self, alpha, c};
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, svg, AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    PathPromptOptions, Pixels, Point, SharedString, Stateful, Window, WindowControlArea,
+    canvas, div, point, px, svg, AnyElement, BoxShadow, ClipboardItem, Context, CursorStyle,
+    Decorations, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, ResizeEdge, SharedString,
+    Stateful, Window, WindowControlArea,
 };
+use quickdev::adapters::emulator_installed;
 use quickdev::config::SUPPORTED_EMULATORS;
 use quickdev::graph::{self, Graph, ItemRef, NodeKind, NODE_H, NODE_W};
 use quickdev::models::{AppEntry, TerminalEntry};
@@ -39,6 +41,11 @@ enum Confirm {
     DeregisterDelete,
 }
 
+enum Pending {
+    Prune(Vec<String>),
+    RemoveSelected(Vec<String>),
+}
+
 /// Running apps offered by Capture, with the ones ticked for adding.
 struct Capture {
     apps: Vec<AppEntry>,
@@ -56,6 +63,8 @@ pub struct QuickDevApp {
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
     form: Option<Form>,
     confirm: Option<Confirm>,
+    pending: Option<Pending>,
+    emulator_menu: Option<Vec<bool>>,
     capture: Option<Capture>,
     log: Vec<Line>,
     busy: bool,
@@ -90,6 +99,8 @@ impl QuickDevApp {
             drag: None,
             form: None,
             confirm: None,
+            pending: None,
+            emulator_menu: None,
             capture: None,
             log: vec![],
             busy: false,
@@ -123,10 +134,12 @@ impl QuickDevApp {
         self.say(Level::Err, e);
     }
 
-    fn reload(&mut self) {
+    fn reload(&mut self) -> bool {
+        let mut loaded = true;
         match workspace::load_snapshot(&self.global_path) {
             Ok(snapshot) => self.snapshot = snapshot,
             Err(e) => {
+                loaded = false;
                 self.snapshot = Snapshot {
                     emulator: None,
                     projects: vec![],
@@ -146,6 +159,32 @@ impl QuickDevApp {
                 .map(|p| p.status.name.clone())
         });
         self.rebuild_graph();
+        loaded
+    }
+
+    fn refresh(&mut self) -> bool {
+        self.checked.clear();
+        self.confirm = None;
+        self.reload()
+    }
+
+    fn refresh_projects(&mut self) {
+        if self.refresh() {
+            self.say(Level::Ok, "Project list refreshed");
+        }
+    }
+
+    fn reload_selected(&mut self) {
+        if !self.refresh() {
+            return;
+        }
+        let Some(view) = self.current().cloned() else {
+            return;
+        };
+        match view.load_error {
+            Some(e) => self.fail(e),
+            None => self.say(Level::Ok, format!("Reloaded {}", view.status.name)),
+        }
     }
 
     fn rebuild_graph(&mut self) {
@@ -200,6 +239,18 @@ impl QuickDevApp {
         let Some(view) = self.current().cloned() else {
             return;
         };
+        if workspace::config_changed(&view) {
+            self.refresh();
+            self.say(
+                Level::Warn,
+                format!(
+                    "{}: .quickdev.toml changed on disk and was reloaded. Nothing was launched; check it and try again.",
+                    view.status.name
+                ),
+            );
+            cx.notify();
+            return;
+        }
         let picked: Option<Vec<ItemRef>> =
             picked_only.then(|| self.checked.iter().copied().collect());
         let path = self.global_path.clone();
@@ -215,7 +266,7 @@ impl QuickDevApp {
             this.update(cx, |app, cx| {
                 app.busy = false;
                 match result {
-                    Ok(results) => {
+                    Ok(workspace::Launched { results, warning }) => {
                         let ok = results.iter().filter(|r| r.success).count();
                         app.say(
                             if ok == results.len() {
@@ -235,6 +286,9 @@ impl QuickDevApp {
                                     app.say(Level::Err, format!("  failed  {}: {e}", r.label))
                                 }
                             }
+                        }
+                        if let Some(warning) = warning {
+                            app.say(Level::Warn, warning);
                         }
                         if !dry_run {
                             app.reload();
@@ -369,6 +423,54 @@ impl QuickDevApp {
         }
     }
 
+    fn ask_prune(&mut self) {
+        if !self.reload() {
+            return;
+        }
+        let names: Vec<String> = self
+            .snapshot
+            .projects
+            .iter()
+            .filter(|p| !p.status.is_healthy())
+            .map(|p| p.status.name.clone())
+            .collect();
+        if names.is_empty() {
+            self.say(Level::Ok, "Nothing to prune");
+        } else {
+            self.pending = Some(Pending::Prune(names));
+        }
+    }
+
+    fn ask_remove(&mut self) {
+        let Some(config) = self.current().and_then(|v| v.config.as_ref()) else {
+            return;
+        };
+        let names = config
+            .terminals
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.checked.contains(&ItemRef::Terminal(*i)))
+            .map(|(_, t)| t.name.clone())
+            .chain(
+                config
+                    .applications
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.checked.contains(&ItemRef::App(*i)))
+                    .map(|(_, a)| a.name.clone()),
+            )
+            .collect();
+        self.pending = Some(Pending::RemoveSelected(names));
+    }
+
+    fn confirm_pending(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Prune(_)) => self.run_prune(),
+            Some(Pending::RemoveSelected(_)) => self.remove_checked(),
+            None => {}
+        }
+    }
+
     fn run_prune(&mut self) {
         match workspace::prune(&self.global_path) {
             Ok(removed) if removed.is_empty() => self.say(Level::Ok, "Nothing to prune"),
@@ -383,19 +485,22 @@ impl QuickDevApp {
         }
     }
 
-    fn cycle_emulator(&mut self) {
-        let mut options: Vec<Option<&str>> = vec![None];
-        options.extend(SUPPORTED_EMULATORS.iter().map(|e| Some(*e)));
-        let pos = options
-            .iter()
-            .position(|o| *o == self.snapshot.emulator.as_deref())
-            .unwrap_or(0);
-        let next = options[(pos + 1) % options.len()];
-        match workspace::set_emulator(&self.global_path, next) {
+    fn open_emulator_menu(&mut self) {
+        self.emulator_menu = Some(
+            SUPPORTED_EMULATORS
+                .iter()
+                .map(|e| emulator_installed(e))
+                .collect(),
+        );
+    }
+
+    fn set_emulator(&mut self, emulator: Option<&str>) {
+        self.emulator_menu = None;
+        match workspace::set_emulator(&self.global_path, emulator) {
             Ok(()) => {
                 self.say(
                     Level::Ok,
-                    format!("emulator = {}", next.unwrap_or("auto-detect")),
+                    format!("emulator = {}", emulator.unwrap_or("auto-detect")),
                 );
                 self.reload();
             }
@@ -465,7 +570,7 @@ impl QuickDevApp {
     }
 
     fn submit_form(&mut self) {
-        let Some(form) = self.form.take() else {
+        let Some(mut form) = self.form.take() else {
             return;
         };
         let result = match form.kind {
@@ -532,7 +637,8 @@ impl QuickDevApp {
                 self.reload();
             }
             Err(e) => {
-                self.fail(e);
+                self.fail(e.clone());
+                form.error = Some(e);
                 self.form = Some(form);
             }
         }
@@ -541,10 +647,18 @@ impl QuickDevApp {
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         if ks.key == "escape" {
+            if self.emulator_menu.take().is_some() {
+                cx.notify();
+                return;
+            }
+            self.pending = None;
             self.form = None;
             self.confirm = None;
             self.capture = None;
             cx.notify();
+            return;
+        }
+        if self.pending.is_some() || self.emulator_menu.is_some() {
             return;
         }
         if self.capture.is_some() {
@@ -558,6 +672,9 @@ impl QuickDevApp {
             return;
         };
         let command = ks.modifiers.control || ks.modifiers.platform;
+        if ks.key != "enter" {
+            form.error = None;
+        }
         match ks.key.as_str() {
             "enter" => self.submit_form(),
             "tab" => form.next(ks.modifiers.shift),
@@ -683,6 +800,128 @@ fn lift(a: f32, y: f32, blur: f32) -> Vec<BoxShadow> {
     }]
 }
 
+fn text_action(
+    id: &'static str,
+    glyph: Option<&'static str>,
+    label: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .text_color(c(theme::INK_SOFT))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(theme::SAND)))
+        .when_some(glyph, |d, g| d.child(icon(g, 13., theme::INK_SOFT)))
+        .child(label)
+}
+
+fn resize_handles(window: &Window) -> Vec<AnyElement> {
+    if !cfg!(target_os = "linux")
+        || !matches!(window.window_decorations(), Decorations::Client { .. })
+        || window.is_maximized()
+        || window.is_fullscreen()
+    {
+        return vec![];
+    }
+    const SIDE: f32 = 5.;
+    const CORNER: f32 = 10.;
+    let handle = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
+        div()
+            .id(id)
+            .absolute()
+            .occlude()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(edge);
+            })
+    };
+    let corner = |id, edge, cursor| handle(id, edge, cursor).size(px(CORNER));
+    use CursorStyle::{
+        ResizeLeftRight, ResizeUpDown, ResizeUpLeftDownRight, ResizeUpRightDownLeft,
+    };
+    [
+        handle("resize-top", ResizeEdge::Top, ResizeUpDown)
+            .top_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(SIDE)),
+        handle("resize-bottom", ResizeEdge::Bottom, ResizeUpDown)
+            .bottom_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(SIDE)),
+        handle("resize-left", ResizeEdge::Left, ResizeLeftRight)
+            .left_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(SIDE)),
+        handle("resize-right", ResizeEdge::Right, ResizeLeftRight)
+            .right_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(SIDE)),
+        corner("resize-tl", ResizeEdge::TopLeft, ResizeUpLeftDownRight)
+            .top_0()
+            .left_0(),
+        corner("resize-tr", ResizeEdge::TopRight, ResizeUpRightDownLeft)
+            .top_0()
+            .right_0(),
+        corner("resize-bl", ResizeEdge::BottomLeft, ResizeUpRightDownLeft)
+            .bottom_0()
+            .left_0(),
+        corner("resize-br", ResizeEdge::BottomRight, ResizeUpLeftDownRight)
+            .bottom_0()
+            .right_0(),
+    ]
+    .into_iter()
+    .map(IntoElement::into_any_element)
+    .collect()
+}
+
+fn menu_panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(4.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c(theme::SAGE_LINE))
+        .bg(c(theme::PAPER))
+        .shadow(lift(0.25, 4., 12.))
+}
+
+fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    note: &'static str,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .px(px(10.))
+        .py(px(5.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(c(theme::SAGE)))
+        .when(!selected, |d| d.hover(|s| s.bg(c(theme::SAND))))
+        .child(div().min_w_0().truncate().child(label.into()))
+        .child(div().flex_none().text_size(px(11.)).child(note))
+}
+
 fn kind_icon(kind: NodeKind) -> (&'static str, u32, u32) {
     match kind {
         NodeKind::Project => ("zap", theme::INK, theme::PAPER),
@@ -728,10 +967,16 @@ fn count(n: usize, word: &str) -> String {
 
 impl Render for QuickDevApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let overlay = match (&self.form, &self.capture) {
-            (Some(f), _) => Some(self.form_overlay(f, cx).into_any_element()),
-            (None, Some(cap)) => Some(self.capture_overlay(cap, cx).into_any_element()),
-            _ => None,
+        let overlay = if let Some(f) = &self.form {
+            Some(self.form_overlay(f, cx).into_any_element())
+        } else if let Some(cap) = &self.capture {
+            Some(self.capture_overlay(cap, cx).into_any_element())
+        } else if let Some(pending) = &self.pending {
+            Some(self.pending_overlay(pending, cx).into_any_element())
+        } else {
+            self.emulator_menu
+                .as_ref()
+                .map(|installed| self.emulator_overlay(installed, cx).into_any_element())
         };
         div()
             .id("root")
@@ -763,6 +1008,7 @@ impl Render for QuickDevApp {
                     ),
             )
             .children(overlay)
+            .children(resize_handles(window))
     }
 }
 
@@ -991,12 +1237,20 @@ impl QuickDevApp {
                 div()
                     .px(px(4.))
                     .flex()
+                    .items_center()
                     .justify_between()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(theme::INK_SOFT))
-                    .child("Projects")
-                    .child(self.snapshot.projects.len().to_string()),
+                    .child(format!("Projects ({})", self.snapshot.projects.len()))
+                    .child(
+                        text_action("refresh-projects", None, "Refresh").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.refresh_projects();
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
             .child(
                 div()
@@ -1029,7 +1283,7 @@ impl QuickDevApp {
                             .gap(px(8.))
                             .child(tool("prune", "scissors", "Prune").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.run_prune();
+                                    this.ask_prune();
                                     cx.notify();
                                 },
                             )))
@@ -1057,7 +1311,7 @@ impl QuickDevApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(c(theme::SAND)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_emulator();
+                                this.open_emulator_menu();
                                 cx.notify();
                             }))
                             .child(icon("monitor", 16., theme::INK))
@@ -1143,10 +1397,23 @@ impl QuickDevApp {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::BOLD)
-                            .truncate()
-                            .child(view.status.name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(view.status.name.clone()),
+                            )
+                            .child(text_action("reload-project", None, "Reload").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reload_selected();
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     .child(
                         div()
@@ -1759,7 +2026,7 @@ impl QuickDevApp {
                             Look::Danger,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.remove_checked();
+                            this.ask_remove();
                             cx.notify();
                         })),
                     ),
@@ -1831,23 +2098,6 @@ impl QuickDevApp {
                     )
             })
             .collect::<Vec<_>>();
-        let text_action = |id: &'static str, glyph: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(5.))
-                .text_size(px(12.))
-                .text_color(c(theme::INK_SOFT))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(theme::SAND)))
-                .child(icon(glyph, 13., theme::INK_SOFT))
-                .child(label)
-        };
-
         div()
             .h(px(198.))
             .flex_none()
@@ -1887,15 +2137,17 @@ impl QuickDevApp {
                     )
                     .child(div().flex_1())
                     .child(
-                        text_action("copy-log", "copy", "Copy")
+                        text_action("copy-log", Some("copy"), "Copy")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_log(cx))),
                     )
-                    .child(text_action("clear-log", "x", "Clear").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.log.clear();
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        text_action("clear-log", Some("x"), "Clear").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.log.clear();
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
             .child(
                 div()
@@ -2018,6 +2270,19 @@ impl QuickDevApp {
                         .child(form.title),
                 )
                 .children(fields)
+                .children(form.error.clone().map(|error| {
+                    div()
+                        .id("form-error")
+                        .w_full()
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c(theme::ERR))
+                        .text_size(px(12.5))
+                        .child(error)
+                }))
                 .child(
                     div()
                         .pt(px(4.))
@@ -2049,6 +2314,109 @@ impl QuickDevApp {
                                         }),
                                     ),
                                 ),
+                        ),
+                ),
+        )
+    }
+
+    fn emulator_overlay(&self, installed: &[bool], cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.snapshot.emulator.as_deref();
+        let options = std::iter::once((None, "")).chain(
+            SUPPORTED_EMULATORS
+                .iter()
+                .zip(installed)
+                .map(|(e, found)| (Some(*e), if *found { "installed" } else { "not found" })),
+        );
+        let rows = options.map(|(value, note)| {
+            menu_row(
+                SharedString::from(format!("emulator-{}", value.unwrap_or("auto"))),
+                value.unwrap_or("auto"),
+                note,
+                value == current,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_emulator(value);
+                cx.notify();
+            }))
+        });
+        div()
+            .id("emulator-scrim")
+            .absolute()
+            .size_full()
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.emulator_menu = None;
+                cx.notify();
+            }))
+            .child(
+                menu_panel()
+                    .absolute()
+                    .left(px(14.))
+                    .bottom(px(52.))
+                    .w(px(216.))
+                    .children(rows),
+            )
+    }
+
+    fn pending_overlay(&self, pending: &Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, action, names) = match pending {
+            Pending::Prune(names) => (
+                format!(
+                    "Prune {} with a missing directory or config?",
+                    count(names.len(), "project")
+                ),
+                "Prune",
+                names,
+            ),
+            Pending::RemoveSelected(names) => (
+                format!("Remove {} from this project?", count(names.len(), "item")),
+                "Remove",
+                names,
+            ),
+        };
+        modal_backdrop().child(
+            div()
+                .w(px(460.))
+                .p(px(26.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .rounded(px(14.))
+                .bg(c(theme::PAPER))
+                .shadow(lift(0.4, 24., 48.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id("pending-names")
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .children(names.iter().map(|n| div().child(n.clone()))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            button("pending-cancel", None, "Cancel", Look::Secondary).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pending = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("pending-yes", Some("trash"), action, Look::Danger).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.confirm_pending();
+                                    cx.notify();
+                                }),
+                            ),
                         ),
                 ),
         )
@@ -2222,9 +2590,17 @@ impl QuickDevApp {
                         {
                             field.value = value;
                         }
+                        if let Some(form) = app.form.as_mut() {
+                            form.error = None;
+                        }
                     }
                     Ok(None) => {}
-                    Err(e) => app.fail(e),
+                    Err(e) => {
+                        if let Some(form) = app.form.as_mut() {
+                            form.error = Some(e.clone());
+                        }
+                        app.fail(e);
+                    }
                 }
                 cx.notify();
             })

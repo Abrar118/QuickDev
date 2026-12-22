@@ -34,6 +34,7 @@ pub struct Form {
     /// Set when editing an existing item: its position and the name it had
     /// when loaded, so a stale edit is refused instead of hitting another entry.
     pub editing: Option<(ItemRef, String)>,
+    pub error: Option<String>,
 }
 
 fn field(label: &'static str, hint: &'static str, value: &str) -> Field {
@@ -64,6 +65,7 @@ impl Form {
             ],
             active: 0,
             editing: None,
+            error: None,
         }
     }
 
@@ -82,6 +84,7 @@ impl Form {
             ],
             active: 0,
             editing: None,
+            error: None,
         }
     }
 
@@ -103,6 +106,7 @@ impl Form {
             ],
             active: 0,
             editing: None,
+            error: None,
         }
     }
 
