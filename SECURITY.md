@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.4.x   | Yes       |
+| 0.7.x   | Yes       |
 
 Only the latest release on the `master` branch receives security updates.
 
