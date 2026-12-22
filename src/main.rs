@@ -38,6 +38,7 @@ use std::process;
 fn main() {
     // Answers shell TAB requests (`COMPLETE=<shell> quickdev …`) and exits;
     // a normal run falls straight through. Must run before anything is printed.
+    cli::record_completion_shell();
     CompleteEnv::with_factory(Cli::command).complete();
 
     let cli = Cli::parse();
@@ -52,9 +53,10 @@ fn main() {
         Commands::Init { from } => commands::cmd_init(from),
         Commands::Launch {
             project,
+            items,
             all,
             dry_run,
-        } => commands::cmd_launch(project, all, dry_run),
+        } => commands::cmd_launch(project, items, all, dry_run),
         Commands::List { missing, json } => commands::cmd_list(missing, json),
         Commands::Add { kind } => commands::cmd_add(kind),
         Commands::Remove { kind } => commands::cmd_remove(kind),

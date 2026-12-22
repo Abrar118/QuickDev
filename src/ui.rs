@@ -3,6 +3,7 @@
 //! Renderers always emit ANSI styles; printing goes through `anstream`, which
 //! strips them when stdout isn't a terminal or `NO_COLOR` is set.
 
+use crate::fzf::sanitize_row;
 use anstyle::{AnsiColor, Style};
 use std::fmt::Display;
 
@@ -83,8 +84,9 @@ pub fn closest<'a>(input: &str, candidates: impl IntoIterator<Item = &'a str>) -
 pub fn with_suggestion(message: String, suggestion: Option<&str>) -> String {
     match suggestion {
         Some(s) => format!(
-            "{message}\n\n  {} did you mean '{s}'?",
-            paint(GREEN, "tip:")
+            "{message}\n\n  {} did you mean '{}'?",
+            paint(GREEN, "tip:"),
+            sanitize_row(s)
         ),
         None => message,
     }

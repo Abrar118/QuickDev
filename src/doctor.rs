@@ -1,4 +1,5 @@
 use crate::config::{projects_json, ProjectStatus};
+use crate::fzf::sanitize_row;
 use crate::ui::{self, BOLD, DIM, RED};
 use std::fmt::Write;
 
@@ -12,7 +13,11 @@ pub struct DoctorReport {
 /// True when doctor should exit non-zero: a bad global config or any unhealthy project.
 /// A missing `fzf` is a warning, not an error.
 pub fn doctor_has_errors(report: &DoctorReport) -> bool {
-    !report.global_config_ok || report.projects.iter().any(|p| !p.is_healthy())
+    !report.global_config_ok
+        || report
+            .projects
+            .iter()
+            .any(|p| !p.is_healthy() || p.config_error.is_some())
 }
 
 /// Machine-readable form of the report for `doctor --json`.
@@ -70,7 +75,13 @@ pub fn render_doctor(report: &DoctorReport) -> String {
         .unwrap_or(0);
     for p in &report.projects {
         let path = ui::paint(DIM, ui::tilde(&p.path));
-        let row = match p.issue() {
+        let issue = p.issue().map(str::to_string).or_else(|| {
+            p.config_error
+                .as_ref()
+                .map(|e| sanitize_row(e.lines().next().unwrap_or("config error")))
+                .map(|line| format!("config error: {line}"))
+        });
+        let row = match issue {
             None => ui::ok(format!("{}  {path}", ui::pad(BOLD, &p.name, name_width))),
             Some(issue) => ui::fail(format!(
                 "{}  {path}  {}",

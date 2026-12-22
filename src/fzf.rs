@@ -55,8 +55,10 @@ fn run_fzf(items: &[String], header: &str, extra_args: &[&str]) -> Result<Vec<St
         .wait_with_output()
         .map_err(|e| format!("fzf failed: {e}"))?;
 
-    if !output.status.success() {
-        return Err(CANCELLED.to_string());
+    match output.status.code() {
+        Some(0) => {}
+        Some(1 | 130) => return Err(CANCELLED.to_string()),
+        _ => return Err(format!("fzf failed ({})", output.status)),
     }
 
     let selected: Vec<String> = String::from_utf8_lossy(&output.stdout)

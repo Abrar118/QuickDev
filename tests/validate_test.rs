@@ -27,8 +27,10 @@ fn term(name: &str, path: &str, emulator: Option<&str>) -> TerminalEntry {
 
 #[test]
 fn clean_config_is_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
     let cfg = config("proj", vec![term("dev", "./src", None)], vec![]);
-    let report = validate_project_config(&cfg, root());
+    let report = validate_project_config(&cfg, dir.path());
     assert!(report.is_ok());
     assert!(report.warnings.is_empty());
 }

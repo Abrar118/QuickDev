@@ -1,6 +1,6 @@
 use crate::config::{
     global_config_path, load_global_config, load_project_config, register_existing_project_config,
-    save_global_config, save_project_config, unique_project_name,
+    save_global_config, save_project_config, save_project_config_from, unique_project_name,
 };
 use crate::models::{GlobalProjectEntry, ProjectConfig, ProjectEntry};
 use crate::ui;
@@ -44,6 +44,7 @@ pub(crate) fn cmd_init(from: Option<String>) -> Result<(), String> {
 
     let project_name = unique_project_name(&dir_name, &global);
 
+    let mut template_path = None;
     let project_config = match from {
         Some(ref source_name) => {
             let source_entry = global
@@ -58,6 +59,7 @@ pub(crate) fn cmd_init(from: Option<String>) -> Result<(), String> {
                 })?;
             let source_path = PathBuf::from(&source_entry.path).join(".quickdev.toml");
             let source = load_project_config(&source_path)?;
+            template_path = Some(source_path);
             ProjectConfig {
                 project: ProjectEntry {
                     name: project_name.clone(),
@@ -75,7 +77,10 @@ pub(crate) fn cmd_init(from: Option<String>) -> Result<(), String> {
         },
     };
 
-    save_project_config(&config_path, &project_config)?;
+    match template_path {
+        Some(template) => save_project_config_from(&config_path, &project_config, &template)?,
+        None => save_project_config(&config_path, &project_config)?,
+    }
 
     global.projects.push(GlobalProjectEntry {
         name: project_name.clone(),

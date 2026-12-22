@@ -207,10 +207,16 @@ quickdev launch                  # Interactive picker (select items with fzf)
 quickdev launch my-api           # Interactive picker for a project by name
 quickdev launch --all            # Launch everything without picker
 quickdev launch my-api --all     # Launch everything for a named project
+quickdev launch server db        # Launch named items or groups of the current project
+quickdev launch my-api backend   # Launch named items or groups of a named project
 quickdev launch --dry-run        # Preview what would launch without opening anything
 ```
 
 When run without `--all`, an fzf multi-select picker appears — whether you launch the current project or name one explicitly. Use `TAB` to toggle items and `ENTER` to launch. If only one item is configured, it launches directly.
+
+Naming terminals, applications or [groups](#groups) launches just those, without the picker (fzf is not needed). If the first argument is not a project name but is an item or group of the current directory's project, every argument is treated as an item; a project name wins when both match. An unknown name launches nothing.
+
+`launch` exits non-zero if any item fails to launch. The launch time is still recorded when at least one item started.
 
 Application `args` support placeholders like `{root}`, `{name}`, and `{cwd}` — see [Application argument placeholders](#application-argument-placeholders).
 
@@ -328,8 +334,10 @@ quickdev deregister --delete     # Remove from index AND delete .quickdev.toml
 ### `quickdev validate`
 
 Check the current project's `.quickdev.toml` for problems. Reports errors (terminal
-paths that escape the project root, unsupported emulators, an empty project name) and
-warnings (application paths that don't exist, unknown `{placeholder}` tokens). Exits
+paths that escape the project root or don't exist, duplicate terminal or application
+names, unsupported emulators, an empty project name) and warnings (application paths
+that don't exist, unknown `{placeholder}` tokens, unknown or misspelled keys, group
+entries that name no item). Exits
 non-zero if there are any errors.
 
 ```bash
@@ -414,6 +422,19 @@ args = ["."]
 [[applications]]
 name = "Docker Desktop"
 path = "/Applications/Docker.app"
+```
+
+#### Groups
+
+An optional `[groups]` table saves sets of terminal and application names, usable as arguments to `quickdev launch`. `init --from` copies them.
+
+```toml
+[groups]
+backend = ["server", "database"]
+```
+
+```bash
+quickdev launch backend
 ```
 
 #### Terminal fields
