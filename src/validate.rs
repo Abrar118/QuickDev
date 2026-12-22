@@ -1,5 +1,5 @@
 use crate::adapters::resolve_command;
-use crate::config::{is_supported_emulator, json_string};
+use crate::config::{is_supported_emulator, json_string, launch_names, parse_groups, Groups};
 use crate::launch::{
     normalize_path, resolve_existing_terminal_path, resolve_terminal_path, KNOWN_PLACEHOLDERS,
 };
@@ -172,11 +172,25 @@ pub fn validate_config_file(
     project_root: &Path,
 ) -> ValidationReport {
     let mut report = validate_project_config(config, project_root);
-    if let Some(document) = std::fs::read_to_string(config_path)
-        .ok()
-        .and_then(|content| content.parse::<toml::Table>().ok())
-    {
+    let Ok(content) = std::fs::read_to_string(config_path) else {
+        return report;
+    };
+    if let Ok(document) = content.parse::<toml::Table>() {
         report.warnings.extend(unknown_key_warnings(&document));
+    }
+    match parse_groups(&content) {
+        Ok(groups) => {
+            let no_groups = Groups::new();
+            let items = launch_names(config, &no_groups);
+            for (group, members) in &groups {
+                for member in members.iter().filter(|m| !items.contains(m.as_str())) {
+                    report
+                        .warnings
+                        .push(format!("group '{group}': no item named '{member}'"));
+                }
+            }
+        }
+        Err(e) => report.errors.push(e),
     }
     report
 }
@@ -188,7 +202,11 @@ fn unknown_key_warnings(document: &toml::Table) -> Vec<String> {
             warnings.push(format!("unknown key '{key}'{place}"));
         }
     };
-    check(document, &["project", "terminals", "applications"], "");
+    check(
+        document,
+        &["project", "terminals", "applications", "groups"],
+        "",
+    );
     if let Some(project) = document.get("project").and_then(toml::Value::as_table) {
         check(project, &["name"], " in [project]");
     }

@@ -1,5 +1,6 @@
 use crate::fzf;
 use crate::models::{GlobalConfig, GlobalProjectEntry, ProjectConfig};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table};
@@ -518,7 +519,54 @@ const TOML_COMMENT_HEADER: &str = "\
 #          e.g., [\"{root}\"] opens project root; [\"{config}\"] opens this file
 ";
 
+pub type Groups = BTreeMap<String, Vec<String>>;
+
+pub fn parse_groups(content: &str) -> Result<Groups, String> {
+    #[derive(serde::Deserialize)]
+    struct GroupsOnly {
+        #[serde(default)]
+        groups: Groups,
+    }
+    toml::from_str::<GroupsOnly>(content)
+        .map(|file| file.groups)
+        .map_err(|e| format!("invalid [groups]: {}", e.message()))
+}
+
+pub fn load_groups(config_path: &Path) -> Result<Groups, String> {
+    let content = fs::read_to_string(config_path)
+        .map_err(|e| format!("failed to read project config: {e}"))?;
+    parse_groups(&content)
+}
+
+pub fn launch_names<'a>(config: &'a ProjectConfig, groups: &'a Groups) -> BTreeSet<&'a str> {
+    let terminals = config.terminals.iter().map(|t| t.name.as_str());
+    let applications = config.applications.iter().map(|a| a.name.as_str());
+    terminals
+        .chain(applications)
+        .chain(groups.keys().map(String::as_str))
+        .collect()
+}
+
 pub fn save_project_config(path: &Path, config: &ProjectConfig) -> Result<(), String> {
+    write_project_config(path, config, None)
+}
+
+pub fn save_project_config_from(
+    path: &Path,
+    config: &ProjectConfig,
+    template: &Path,
+) -> Result<(), String> {
+    let content = fs::read_to_string(template)
+        .map_err(|e| format!("failed to read {}: {e}", template.display()))?;
+    let groups = parse_document(template, &content)?.remove("groups");
+    write_project_config(path, config, groups)
+}
+
+fn write_project_config(
+    path: &Path,
+    config: &ProjectConfig,
+    groups: Option<Item>,
+) -> Result<(), String> {
     with_config_lock(path, || {
         let current = read_optional(path)?;
         ensure_unchanged(path, current.as_deref())?;
@@ -533,6 +581,17 @@ pub fn save_project_config(path: &Path, config: &ProjectConfig) -> Result<(), St
                     .map_err(|e| format!("failed to serialize project config: {e}"))?;
                 format!("{TOML_COMMENT_HEADER}\n{serialized}")
             }
+        };
+        let content = match groups {
+            Some(mut groups) => {
+                let mut doc = parse_document(path, &content)?;
+                if let Item::Table(table) = &mut groups {
+                    table.set_position(usize::MAX);
+                }
+                doc.insert("groups", groups);
+                doc.to_string()
+            }
+            None => content,
         };
         atomic_write(path, &content)?;
         remember(path, Some(&content));

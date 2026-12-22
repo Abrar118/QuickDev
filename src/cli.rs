@@ -1,6 +1,6 @@
 use crate::config::{
-    find_project_config, global_config_path_readonly, load_global_config, load_project_config,
-    SUPPORTED_EMULATORS,
+    find_project_config, global_config_path_readonly, launch_names, load_global_config,
+    load_groups, load_project_config, SUPPORTED_EMULATORS,
 };
 use clap::{Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, CompletionCandidate};
@@ -20,6 +20,7 @@ Examples:
   quickdev launch                                       Select items to launch
   quickdev launch --all                                 Launch everything
   quickdev launch my-api                                Interactive picker for a named project
+  quickdev launch my-api server db                      Launch named items or groups
   quickdev add                                          Interactive add
   quickdev remove                                       Interactive removal picker
   quickdev list                                         Show all projects
@@ -47,9 +48,12 @@ pub(crate) enum Commands {
     },
     /// Launch terminals and applications for a project
     Launch {
-        /// Project to launch from the global index (omit to use current directory); the picker still appears unless --all
-        #[arg(add = ArgValueCandidates::new(project_candidates))]
+        /// Project to launch from the global index, or an item or group of the current directory's project (omit to use current directory); the picker appears unless --all or items are named
+        #[arg(add = ArgValueCandidates::new(launch_candidates))]
         project: Option<String>,
+        /// Terminal, application or group names to launch without the picker
+        #[arg(add = ArgValueCandidates::new(launch_item_candidates))]
+        items: Vec<String>,
         /// Launch all items without interactive selection
         #[arg(long)]
         all: bool,
@@ -215,6 +219,44 @@ fn project_candidates() -> Vec<CompletionCandidate> {
         .projects
         .into_iter()
         .map(|p| CompletionCandidate::new(p.name).help(Some(p.path.into())))
+        .collect()
+}
+
+fn launch_candidates() -> Vec<CompletionCandidate> {
+    let mut candidates = project_candidates();
+    candidates.extend(launch_name_candidates(None));
+    candidates
+}
+
+fn launch_item_candidates() -> Vec<CompletionCandidate> {
+    let first = std::env::args()
+        .skip_while(|arg| arg != "launch")
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'));
+    launch_name_candidates(first.as_deref())
+}
+
+fn launch_name_candidates(project: Option<&str>) -> Vec<CompletionCandidate> {
+    let root = project.and_then(|name| {
+        let global = global_config_path_readonly()
+            .and_then(|path| load_global_config(&path))
+            .ok()?;
+        let entry = global.projects.into_iter().find(|p| p.name == name)?;
+        Some(std::path::PathBuf::from(entry.path))
+    });
+    let Some(root) = root.or_else(|| std::env::current_dir().ok()) else {
+        return vec![];
+    };
+    let Ok((path, _root)) = find_project_config(&root) else {
+        return vec![];
+    };
+    let Ok(config) = load_project_config(&path) else {
+        return vec![];
+    };
+    let groups = load_groups(&path).unwrap_or_default();
+    launch_names(&config, &groups)
+        .into_iter()
+        .map(CompletionCandidate::new)
         .collect()
 }
 

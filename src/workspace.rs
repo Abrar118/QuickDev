@@ -9,7 +9,7 @@ use crate::capture::{detect_running_apps, detected_to_apps, merge_apps};
 use crate::config::{
     is_supported_emulator, load_global_config, load_project_config, project_status, prune_projects,
     record_launch, register_existing_project_config, remove_config_with, save_global_config,
-    save_project_config, unique_project_name, ProjectStatus,
+    save_project_config, save_project_config_from, unique_project_name, ProjectStatus,
 };
 use crate::graph::ItemRef;
 use crate::launch::{launch_project, plan_launch, LaunchResult};
@@ -110,6 +110,7 @@ pub fn init_project(global_path: &Path, dir: &Path, from: Option<&str>) -> Resul
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "project".to_string());
     let name = unique_project_name(&dir_name, &global);
+    let mut template_path = None;
     let (terminals, applications) = match from {
         Some(source) => {
             let entry = global
@@ -117,7 +118,9 @@ pub fn init_project(global_path: &Path, dir: &Path, from: Option<&str>) -> Resul
                 .iter()
                 .find(|p| p.name == source)
                 .ok_or_else(|| format!("source project '{source}' not found in global index"))?;
-            let source = load_project_config(&PathBuf::from(&entry.path).join(CONFIG_FILE))?;
+            let source_path = PathBuf::from(&entry.path).join(CONFIG_FILE);
+            let source = load_project_config(&source_path)?;
+            template_path = Some(source_path);
             (source.terminals, source.applications)
         }
         None => (vec![], vec![]),
@@ -127,7 +130,10 @@ pub fn init_project(global_path: &Path, dir: &Path, from: Option<&str>) -> Resul
         terminals,
         applications,
     };
-    save_project_config(&config_path, &config)?;
+    match template_path {
+        Some(template) => save_project_config_from(&config_path, &config, &template)?,
+        None => save_project_config(&config_path, &config)?,
+    }
     global.projects.push(GlobalProjectEntry {
         name: name.clone(),
         path: dir_str,

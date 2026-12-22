@@ -313,3 +313,151 @@ fn only_fzf_cancel_codes_count_as_cancellation() {
         );
     }
 }
+
+const GROUPED: &str = "[project]\nname = \"proj\"\n\n\
+    [[terminals]]\nname = \"server\"\npath = \".\"\n\n\
+    [[terminals]]\nname = \"db\"\npath = \".\"\n\n\
+    [[applications]]\nname = \"editor\"\npath = \"true\"\n\n\
+    [groups]\nbackend = [\"server\", \"db\"]\n";
+
+fn dry_run(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let output = quickdev_in(dir)
+        .args(["launch", "--dry-run"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+#[test]
+fn launch_selects_items_and_groups_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), GROUPED);
+
+    for args in [
+        &["proj", "backend"][..],
+        &["backend"],
+        &["server", "db"],
+        &["proj", "db", "server", "backend"],
+    ] {
+        let (ok, text) = dry_run(dir.path(), args);
+        assert!(ok, "{args:?}: {text}");
+        assert!(text.contains("would launch 2 items"), "{args:?}: {text}");
+        assert!(!text.contains("editor"), "{args:?}: {text}");
+    }
+
+    let (ok, text) = dry_run(dir.path(), &["editor"]);
+    assert!(ok && text.contains("would launch 1 item"), "{text}");
+}
+
+#[test]
+fn launch_rejects_unknown_names_without_launching_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), GROUPED);
+
+    for (args, suggestion) in [
+        (&["proj", "server", "editr"][..], "editor"),
+        (&["backnd"], "backend"),
+        (&["server", "dbb"], "db"),
+    ] {
+        let (ok, text) = dry_run(dir.path(), args);
+        assert!(!ok, "{args:?}: {text}");
+        assert!(
+            text.contains(&format!("did you mean '{suggestion}'?")),
+            "{args:?}: {text}"
+        );
+        assert!(!text.contains("would launch"), "{args:?}: {text}");
+    }
+
+    let (ok, text) = dry_run(dir.path(), &["server", "--all"]);
+    assert!(!ok && text.contains("--all cannot be combined"), "{text}");
+}
+
+#[test]
+fn groups_survive_rewrites_and_init_from_copies_them() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), GROUPED);
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let output = quickdev_in(dir.path())
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    run(dir.path(), &["add", "terminal", "extra", "."]);
+    run(dir.path(), &["remove", "app", "editor"]);
+    run(dir.path(), &["add", "app", "ide", "true"]);
+
+    let copy = dir.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    run(&copy, &["init", "--from", "proj"]);
+
+    for root in [dir.path(), copy.as_path()] {
+        let path = root.join(".quickdev.toml");
+        let groups = quickdev::config::load_groups(&path).unwrap();
+        assert_eq!(groups["backend"], ["server", "db"], "{}", path.display());
+        let config = quickdev::config::load_project_config(&path).unwrap();
+        assert_eq!(config.terminals.len(), 3);
+        assert_eq!(config.applications.len(), 1);
+    }
+}
+
+#[test]
+fn validate_warns_on_group_entries_naming_no_item() {
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        "[project]\nname = \"proj\"\n\n[groups]\nbackend = [\"ghost\"]\n",
+    );
+
+    let output = quickdev_in(dir.path())
+        .args(["validate", "--json"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "got: {stdout}");
+    assert!(
+        stdout.contains("\"warnings\": [\"group 'backend': no item named 'ghost'\"]"),
+        "got: {stdout}"
+    );
+}
+
+#[test]
+fn shell_completion_offers_item_and_group_names() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), GROUPED);
+
+    for words in [
+        &["launch", ""][..],
+        &["launch", "proj", ""],
+        &["launch", "proj", "editor", ""],
+    ] {
+        let output = quickdev_in(dir.path())
+            .env("COMPLETE", "fish")
+            .args(["--", "quickdev"])
+            .args(words)
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for name in ["backend", "server", "editor"] {
+            assert!(
+                stdout.lines().any(|l| l.split('\t').next() == Some(name)),
+                "{words:?} missing {name}: {stdout}"
+            );
+        }
+    }
+}
