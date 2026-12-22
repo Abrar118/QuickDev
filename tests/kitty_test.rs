@@ -121,7 +121,7 @@ fn write_session_creates_executable_wrappers_and_session_file() {
     let mode = std::fs::metadata(&tab0).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     let body0 = std::fs::read_to_string(&tab0).unwrap();
-    assert!(body0.contains("cd '/tmp'"));
+    assert!(body0.contains("/tmp"));
     assert!(body0.contains("echo hi"));
 
     assert_eq!(

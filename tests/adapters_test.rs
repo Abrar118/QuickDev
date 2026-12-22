@@ -123,3 +123,92 @@ fn emulator_installed_agrees_with_the_launch_probes() {
         assert!(!emulator_installed("ptyxis"), "launch rejects it here");
     }
 }
+
+#[test]
+fn tool_paths_match_the_exact_file_name_only() {
+    for path in [
+        "/opt/organized/bin/tool",
+        "/usr/local/bin/precursor",
+        "/Applications/Visual Studio Code - Insiders.app",
+        "/home/me/cursor-project/run.sh",
+    ] {
+        assert_eq!(infer_tool_id_from_path(path), None, "{path}");
+    }
+    for (path, tool) in [
+        ("C:\\Program Files\\Microsoft VS Code\\Code.exe", "vscode"),
+        ("/Applications/Zed.app/", "zed"),
+        ("/usr/share/code/code", "vscode"),
+        ("Cursor", "cursor"),
+    ] {
+        assert_eq!(infer_tool_id_from_path(path).as_deref(), Some(tool));
+    }
+}
+
+#[test]
+fn tool_names_match_whole_words_only() {
+    assert_eq!(infer_tool_id("Organized Notes", "flatpak"), None);
+    assert_eq!(infer_tool_id("VS Code - Insiders", "flatpak"), None);
+    assert_eq!(
+        infer_tool_id("Zed (preview)", "flatpak").as_deref(),
+        Some("zed")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn app_bundle_is_found_behind_a_symlinked_binary() {
+    use quickdev::adapters::find_app_bundle;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let bundle = root.join("kitty.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    std::fs::write(bundle.join("Contents/MacOS/kitty"), "").unwrap();
+    let link = root.join("kitty");
+    std::os::unix::fs::symlink(bundle.join("Contents/MacOS/kitty"), &link).unwrap();
+
+    assert_eq!(find_app_bundle(&link, "absent.app", None), Some(bundle));
+}
+
+#[test]
+fn app_bundle_falls_back_to_application_folders() {
+    use quickdev::adapters::find_app_bundle;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let binary = home.join("quickdev-test.app/bin/kitty");
+    let name = "quickdev-test.app";
+
+    assert_eq!(find_app_bundle(&binary, name, Some(home)), None);
+
+    std::fs::create_dir_all(home.join("Applications").join(name)).unwrap();
+    assert_eq!(
+        find_app_bundle(&binary, name, Some(home)),
+        Some(home.join("Applications").join(name))
+    );
+}
+
+#[test]
+fn open_starts_a_new_instance_and_forwards_arguments() {
+    use quickdev::adapters::open_bundle_args;
+
+    let args = open_bundle_args(
+        std::path::Path::new("/Applications/kitty.app"),
+        Some(std::ffi::OsStr::new("/opt/node/bin:/usr/bin")),
+        &["-d", "/srv", "/bin/zsh"],
+    );
+    assert_eq!(
+        args,
+        [
+            "-n",
+            "-a",
+            "/Applications/kitty.app",
+            "--env",
+            "PATH=/opt/node/bin:/usr/bin",
+            "--args",
+            "-d",
+            "/srv",
+            "/bin/zsh"
+        ]
+    );
+}

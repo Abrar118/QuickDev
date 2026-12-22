@@ -1,4 +1,13 @@
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[cfg(target_os = "windows")]
+pub fn hide_console(command: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW)
+}
 
 struct ToolInfo {
     tool_id: &'static str,
@@ -41,25 +50,23 @@ pub fn launch_command_for_tool(_platform: &str, tool_id: &str) -> Option<&'stati
 /// `code run com.visualstudio.code`). Matching only on the path keeps such
 /// wrapper entries on the generic launch path, where `flatpak run …` works.
 pub fn infer_tool_id_from_path(path: &str) -> Option<String> {
-    let path_lower = path.to_lowercase();
-
-    if path_lower.contains("cursor") {
-        return Some("cursor".to_string());
-    }
-    if path_lower.contains("visual studio code")
-        || path_lower.ends_with("/code")
-        || path_lower.ends_with("code.app")
-        || path_lower.ends_with("code.exe")
-    {
-        return Some("vscode".to_string());
-    }
-    if path_lower.contains("zed") {
-        return Some("zed".to_string());
-    }
-    if path_lower.contains("ghostty") {
-        return Some("ghostty".to_string());
-    }
-    None
+    let lower = path.to_lowercase();
+    let file = lower
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?;
+    let stem = file
+        .strip_suffix(".app")
+        .or_else(|| file.strip_suffix(".exe"))
+        .unwrap_or(file);
+    let tool_id = match stem {
+        "cursor" => "cursor",
+        "code" | "visual studio code" => "vscode",
+        "zed" => "zed",
+        "ghostty" => "ghostty",
+        _ => return None,
+    };
+    Some(tool_id.to_string())
 }
 
 pub fn infer_tool_id(name: &str, path: &str) -> Option<String> {
@@ -68,19 +75,15 @@ pub fn infer_tool_id(name: &str, path: &str) -> Option<String> {
     }
 
     let name_lower = name.to_lowercase();
-    if name_lower.contains("cursor") {
-        return Some("cursor".to_string());
-    }
-    if name_lower.contains("vscode") || name_lower == "code" || name_lower == "visual studio code" {
+    if name_lower == "code" || name_lower == "visual studio code" {
         return Some("vscode".to_string());
     }
-    if name_lower.contains("zed") {
-        return Some("zed".to_string());
-    }
-    if name_lower.contains("ghostty") {
-        return Some("ghostty".to_string());
-    }
-    None
+    name_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .find_map(|word| match word {
+            "cursor" | "vscode" | "zed" | "ghostty" => Some(word.to_string()),
+            _ => None,
+        })
 }
 
 pub fn is_editor_tool(tool_id: &str) -> bool {
@@ -111,6 +114,39 @@ pub fn macos_kitty_bundle_paths(home: Option<&str>) -> Vec<String> {
         paths.push(format!("{home}/.local/kitty.app/bin/kitty"));
     }
     paths
+}
+
+pub fn find_app_bundle(binary: &Path, bundle_name: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let enclosing = resolved.ancestors().find(|dir| {
+        dir.extension().is_some_and(|ext| ext == "app")
+            && resolved
+                .strip_prefix(dir)
+                .is_ok_and(|rest| rest.starts_with("Contents"))
+    });
+    if let Some(bundle) = enclosing {
+        return Some(bundle.to_path_buf());
+    }
+    [
+        Some(PathBuf::from("/Applications")),
+        home.map(|home| home.join("Applications")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|dir| dir.join(bundle_name))
+    .find(|bundle| bundle.is_dir())
+}
+
+pub fn open_bundle_args(bundle: &Path, path: Option<&OsStr>, args: &[&str]) -> Vec<OsString> {
+    let mut open_args: Vec<OsString> = vec!["-n".into(), "-a".into(), bundle.into()];
+    if let Some(path) = path {
+        let mut pair = OsString::from("PATH=");
+        pair.push(path);
+        open_args.extend(["--env".into(), pair]);
+    }
+    open_args.push("--args".into());
+    open_args.extend(args.iter().map(OsString::from));
+    open_args
 }
 
 /// Resolve the kitty executable to invoke: `PATH` first, then (on macOS) the
@@ -164,7 +200,9 @@ pub fn emulator_installed(emulator: &str) -> bool {
 pub fn resolve_command(command: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("where").arg(command).output().ok()?;
+        let output = hide_console(Command::new("where").arg(command))
+            .output()
+            .ok()?;
         if !output.status.success() {
             return None;
         }

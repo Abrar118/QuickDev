@@ -1,7 +1,8 @@
 use crate::adapters::{
-    command_exists, infer_tool_id, infer_tool_id_from_path, is_editor_tool,
-    launch_command_for_tool, resolve_command, resolve_kitty,
+    command_exists, find_app_bundle, infer_tool_id, infer_tool_id_from_path, is_editor_tool,
+    launch_command_for_tool, open_bundle_args, resolve_command, resolve_kitty,
 };
+use crate::gnome_terminal::{build_shell_script, user_shell};
 use crate::models::ProjectConfig;
 use std::path::Path;
 
@@ -21,7 +22,43 @@ use crate::terminal_app::{
     build_auto_tab_script, build_system_events_tab_script, build_window_script,
     read_tabbing_preference, TabbingPreference,
 };
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+pub fn spawn_reaped(command: &mut Command) -> std::io::Result<u32> {
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    std::thread::spawn(move || child.wait());
+    Ok(pid)
+}
+
+pub fn start_terminal(binary: &str, bundle_name: &str, args: &[&str]) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        let home = dirs::home_dir();
+        if let Some(bundle) = find_app_bundle(Path::new(binary), bundle_name, home.as_deref()) {
+            let output = Command::new("open")
+                .args(open_bundle_args(
+                    &bundle,
+                    std::env::var_os("PATH").as_deref(),
+                    args,
+                ))
+                .output()
+                .map_err(|e| e.to_string())?;
+            return if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+            };
+        }
+    }
+    spawn_reaped(
+        Command::new(binary)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
 
 #[allow(dead_code)]
 pub fn escape_applescript_string(s: &str) -> String {
@@ -204,7 +241,7 @@ fn process_running(name: &str) -> bool {
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("tasklist")
+        crate::adapters::hide_console(&mut Command::new("tasklist"))
             .args(["/FI", &format!("IMAGENAME eq {name}")])
             .output()
             .map(|o| {
@@ -234,7 +271,7 @@ fn wait_for_emulator_ready(name: &str) {
 /// Human-readable description of a terminal: its resolved directory plus the
 /// startup command when one is set. Shared by launch_project and plan_launch.
 fn terminal_detail(resolved_path: &str, command: Option<&str>) -> String {
-    match command {
+    match command.filter(|cmd| !cmd.trim().is_empty()) {
         Some(cmd) => format!("{resolved_path} · {cmd}"),
         None => resolved_path.to_string(),
     }
@@ -296,7 +333,7 @@ pub fn plan_launch(config: &ProjectConfig, project_root: &Path) -> Vec<LaunchRes
             .map(|a| resolve_app_args(a, &placeholder_ctx));
         let effective_args =
             effective_app_args(&app.name, &app.path, resolved_args.as_deref(), &root_str);
-        let launchable = crate::validate::app_target_resolvable(&app.path);
+        let launchable = crate::validate::app_target_resolvable(&app.path, project_root);
         results.push(LaunchResult {
             label: app.name.clone(),
             kind: "app",
@@ -367,7 +404,10 @@ pub fn launch_project(
             original_index: i,
             name: terminal.name.clone(),
             path: resolved_path,
-            command: terminal.command.clone(),
+            command: terminal
+                .command
+                .clone()
+                .filter(|cmd| !cmd.trim().is_empty()),
             emulator: terminal.emulator.clone(),
         });
     }
@@ -446,12 +486,6 @@ pub fn launch_project(
         results.push(result);
     }
 
-    if prepared_terminals.is_empty() && multiple && !emulator_was_running {
-        if let Some(name) = watch {
-            wait_for_emulator_ready(name);
-        }
-    }
-
     let tabs_launched = matches!(&tab_outcome, Some(Ok(())));
     if !prepared_terminals.is_empty() && tabs_launched && !emulator_was_running {
         if let Some(name) = watch {
@@ -468,7 +502,7 @@ pub fn launch_project(
             .map(|a| resolve_app_args(a, &placeholder_ctx));
         let effective_args =
             effective_app_args(&app.name, &app.path, resolved_args.as_deref(), &root_str);
-        let result = launch_application(&app.path, effective_args.as_deref());
+        let result = launch_application(&app.path, effective_args.as_deref(), project_root);
         results.push(LaunchResult {
             label: app.name.clone(),
             kind: "app",
@@ -888,21 +922,16 @@ fn launch_terminal(
 fn try_kitty(cwd: &str, command: Option<&str>) -> Result<(), String> {
     let resolved = resolve_kitty().ok_or("kitty not found".to_string())?;
 
-    let user_shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
-    let escaped_cwd = cwd.replace('\'', "'\\''");
-    let shell_command = match command.filter(|cmd| !cmd.is_empty()) {
-        Some(cmd) => format!("cd '{escaped_cwd}' && {cmd}; exec {user_shell}"),
-        None => format!("cd '{escaped_cwd}' && exec {user_shell}"),
-    };
+    let user_shell = user_shell();
+    let script = build_shell_script(&user_shell, cwd, command);
 
     // No `--` separator: the program and its args follow kitty's own options.
-    Command::new(resolved)
-        .args(["-d", cwd, &user_shell, "-lc", &shell_command])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("kitty launch failed: {e}"))
+    start_terminal(
+        &resolved,
+        "kitty.app",
+        &["-d", cwd, &user_shell, "-lc", &script],
+    )
+    .map_err(|e| format!("kitty launch failed: {e}"))
 }
 
 fn try_ghostty(cwd: &str, command: Option<&str>) -> Result<(), String> {
@@ -915,20 +944,15 @@ fn try_ghostty(cwd: &str, command: Option<&str>) -> Result<(), String> {
 
     let resolved = resolve_command(ghostty_cmd).unwrap_or_else(|| ghostty_cmd.to_string());
 
-    let user_shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
-    let escaped_cwd = cwd.replace('\'', "'\\''");
-    let shell_command = match command {
-        Some(cmd) => format!("cd '{escaped_cwd}' && {cmd}; exec {user_shell}"),
-        None => format!("cd '{escaped_cwd}' && exec {user_shell}"),
-    };
+    let user_shell = user_shell();
+    let script = build_shell_script(&user_shell, cwd, command);
 
-    Command::new(resolved)
-        .args(["-e", &user_shell, "-lc", &shell_command])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("ghostty launch failed: {e}"))
+    start_terminal(
+        &resolved,
+        "Ghostty.app",
+        &["-e", &user_shell, "-lc", &script],
+    )
+    .map_err(|e| format!("ghostty launch failed: {e}"))
 }
 
 fn run_in_platform_terminal(
@@ -937,10 +961,7 @@ fn run_in_platform_terminal(
     tab_index: usize,
     forced: Option<&str>,
 ) -> Result<(), String> {
-    #[cfg(any(
-        target_os = "windows",
-        all(not(target_os = "macos"), not(target_os = "windows"))
-    ))]
+    #[cfg(target_os = "windows")]
     let cmd_str = command.unwrap_or("");
 
     #[cfg(target_os = "macos")]
@@ -976,8 +997,7 @@ fn run_in_platform_terminal(
                 if !cmd_str.is_empty() {
                     cmd.args(["cmd", "/K", cmd_str]);
                 }
-                return cmd
-                    .spawn()
+                return spawn_reaped(&mut cmd)
                     .map(|_| ())
                     .map_err(|e| format!("wt launch failed: {e}"));
             } else {
@@ -986,8 +1006,7 @@ fn run_in_platform_terminal(
                 if !cmd_str.is_empty() {
                     cmd.args(["cmd", "/K", cmd_str]);
                 }
-                return cmd
-                    .spawn()
+                return spawn_reaped(&mut cmd)
                     .map(|_| ())
                     .map_err(|e| format!("wt launch failed: {e}"));
             }
@@ -1000,9 +1019,8 @@ fn run_in_platform_terminal(
             } else {
                 format!("Set-Location '{safe_cwd}'; {cmd_str}")
             };
-            return Command::new(resolve_command("pwsh").unwrap_or_else(|| "pwsh".to_string()))
-                .args(["-NoExit", "-Command", &ps_cmd])
-                .spawn()
+            let pwsh = resolve_command("pwsh").unwrap_or_else(|| "pwsh".to_string());
+            return spawn_reaped(Command::new(pwsh).args(["-NoExit", "-Command", &ps_cmd]))
                 .map(|_| ())
                 .map_err(|e| format!("pwsh launch failed: {e}"));
         }
@@ -1012,22 +1030,15 @@ fn run_in_platform_terminal(
         } else {
             format!("cd /d \"{cwd}\" && {cmd_str}")
         };
-        Command::new("cmd")
-            .args(["/C", "start", "cmd", "/K", &full])
-            .spawn()
+        spawn_reaped(Command::new("cmd").args(["/C", "start", "cmd", "/K", &full]))
             .map(|_| ())
             .map_err(|e| format!("cmd launch failed: {e}"))
     }
 
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        let user_shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
-        let escaped_cwd = cwd.replace('\'', "'\\''");
-        let shell_command = if cmd_str.is_empty() {
-            format!("cd '{escaped_cwd}' && exec {user_shell}")
-        } else {
-            format!("cd '{escaped_cwd}' && {cmd_str}; exec {user_shell}")
-        };
+        let user_shell = user_shell();
+        let shell_command = build_shell_script(&user_shell, cwd, command);
 
         let try_kitty = forced.is_none() || forced == Some("kitty");
         let try_ptyxis = forced.is_none() || forced == Some("ptyxis");
@@ -1036,13 +1047,8 @@ fn run_in_platform_terminal(
         if let (true, Some(resolved)) = (try_kitty, resolve_kitty()) {
             // kitty is not single-instance; each invocation is its own window.
             // No `--` separator: program + args follow kitty's options directly.
-            if Command::new(resolved)
-                .args(["-d", cwd, &user_shell, "-lc", &shell_command])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .is_ok()
-            {
+            let args = ["-d", cwd, &user_shell, "-lc", &shell_command];
+            if start_terminal(&resolved, "kitty.app", &args).is_ok() {
                 return Ok(());
             }
         }
@@ -1054,7 +1060,7 @@ fn run_in_platform_terminal(
                 cmd.arg("--tab");
             }
             cmd.args(["-d", cwd, "--", &user_shell, "-lc", &shell_command]);
-            if cmd.spawn().is_ok() {
+            if spawn_reaped(&mut cmd).is_ok() {
                 return Ok(());
             }
         }
@@ -1067,7 +1073,7 @@ fn run_in_platform_terminal(
                 cmd.arg("--tab");
             }
             cmd.args(["--", &user_shell, "-lc", &shell_command]);
-            if cmd.spawn().is_ok() {
+            if spawn_reaped(&mut cmd).is_ok() {
                 return Ok(());
             }
         }
@@ -1088,7 +1094,7 @@ fn run_in_platform_terminal(
                     cmd.arg(arg);
                 }
                 cmd.args([&*user_shell, "-lc", &shell_command]);
-                if cmd.spawn().is_ok() {
+                if spawn_reaped(&mut cmd).is_ok() {
                     return Ok(());
                 }
             }
@@ -1122,8 +1128,21 @@ pub fn effective_app_args(
     }
 }
 
-fn launch_application(path: &str, args: Option<&[String]>) -> Result<(), String> {
-    let normalized_path = normalize_path(path);
+pub fn resolve_app_path(path: &str, project_root: &Path) -> String {
+    let normalized = normalize_path(path);
+    let target = Path::new(&normalized);
+    if target.is_absolute() || target.has_root() || !normalized.contains(std::path::is_separator) {
+        return normalized;
+    }
+    project_root.join(target).to_string_lossy().into_owned()
+}
+
+fn launch_application(
+    path: &str,
+    args: Option<&[String]>,
+    project_root: &Path,
+) -> Result<(), String> {
+    let normalized_path = resolve_app_path(path, project_root);
 
     // Use path-only inference here: substituting the tool's CLI is only safe
     // when the configured path IS that tool. Wrapper paths (flatpak, Snap,
@@ -1144,10 +1163,7 @@ fn launch_application(path: &str, args: Option<&[String]>) -> Result<(), String>
                     }
                 }
 
-                return cmd
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
+                return spawn_reaped(cmd.stdout(Stdio::null()).stderr(Stdio::null()))
                     .map(|_| ())
                     .map_err(|e| format!("launch failed: {e}"));
             }
@@ -1171,10 +1187,7 @@ fn launch_application_generic(executable: &str, args: Option<&[String]>) -> Resu
                     }
                 }
             }
-            return cmd
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
+            return spawn_reaped(cmd.stdout(Stdio::null()).stderr(Stdio::null()))
                 .map(|_| ())
                 .map_err(|e| format!("launch failed: {e}"));
         }
@@ -1186,9 +1199,7 @@ fn launch_application_generic(executable: &str, args: Option<&[String]>) -> Resu
             cmd.arg(arg);
         }
     }
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    spawn_reaped(cmd.stdout(Stdio::null()).stderr(Stdio::null()))
         .map(|_| ())
         .map_err(|e| format!("launch failed: {e}"))
 }

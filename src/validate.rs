@@ -1,6 +1,6 @@
 use crate::adapters::resolve_command;
 use crate::config::{is_supported_emulator, json_string};
-use crate::launch::{normalize_path, resolve_terminal_path, KNOWN_PLACEHOLDERS};
+use crate::launch::{resolve_app_path, resolve_terminal_path, KNOWN_PLACEHOLDERS};
 use crate::models::{AppEntry, ProjectConfig, TerminalEntry};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -56,15 +56,17 @@ pub fn validate_app_entry(entry: &AppEntry) -> Result<(), String> {
 /// Whether an application target is launchable: a path on disk, or a bare
 /// command name found on `PATH`.
 ///
-/// Launch hands the value to `Command::new`, which resolves bare names through
-/// `PATH`. Checking only `Path::exists` therefore warned about perfectly valid
-/// entries such as the `flatpak` command in a Linux desktop file.
-pub fn app_target_resolvable(path: &str) -> bool {
-    let normalized = normalize_path(path);
-    if Path::new(&normalized).exists() {
-        return true;
+/// Paths with a separator are resolved against the project root. Launch hands
+/// bare names to `Command::new`, which resolves them through `PATH`. Checking
+/// only `Path::exists` therefore warned about perfectly valid entries such as the
+/// `flatpak` command in a Linux desktop file.
+pub fn app_target_resolvable(path: &str, project_root: &Path) -> bool {
+    let resolved = resolve_app_path(path, project_root);
+    if resolved.contains(std::path::is_separator) {
+        Path::new(&resolved).exists()
+    } else {
+        resolve_command(&resolved).is_some()
     }
-    !normalized.contains(std::path::MAIN_SEPARATOR) && resolve_command(&normalized).is_some()
 }
 
 /// Result of validating a project config: hard errors and softer warnings.
@@ -128,7 +130,7 @@ pub fn validate_project_config(config: &ProjectConfig, project_root: &Path) -> V
         if let Err(e) = validate_app_entry(app) {
             errors.push(format!("application '{}': {e}", app.name));
         }
-        if !app_target_resolvable(&app.path) {
+        if !app_target_resolvable(&app.path, project_root) {
             warnings.push(format!(
                 "application '{}': path does not exist and is not on PATH: {}",
                 app.name, app.path

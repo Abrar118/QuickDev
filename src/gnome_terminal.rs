@@ -5,8 +5,9 @@
 
 #[cfg(target_os = "linux")]
 use crate::adapters::resolve_command;
+use std::path::Path;
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
@@ -30,18 +31,36 @@ pub fn escape_gkeyfile_value(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
-/// Body of a per-tab wrapper script: cd into the dir, run the optional command,
-/// then exec a login shell so the tab stays open after the command exits.
-pub fn build_wrapper_script(cwd: &str, command: Option<&str>) -> String {
-    let escaped_cwd = cwd.replace('\'', "'\\''");
-    let mut script = String::from("#!/bin/sh\n");
-    script.push_str(&format!("cd '{escaped_cwd}' || exit 1\n"));
-    if let Some(cmd) = command {
+pub fn user_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub fn build_shell_script(shell: &str, cwd: &str, command: Option<&str>) -> String {
+    let mut script = format!("cd {} || exit 1\n", quote(cwd));
+    if let Some(cmd) = command.filter(|cmd| !cmd.trim().is_empty()) {
+        let name = Path::new(shell).file_name().and_then(|name| name.to_str());
+        if matches!(name, Some("sh" | "bash" | "zsh" | "dash" | "ksh")) {
+            script.push_str("trap : INT\n");
+        }
         script.push_str(cmd);
         script.push('\n');
     }
-    script.push_str("exec \"${SHELL:-/bin/sh}\" -l\n");
+    script.push_str(&format!("exec {}\n", quote(shell)));
     script
+}
+
+/// Body of a per-tab wrapper script: hand the tab over to the user's login shell.
+pub fn build_wrapper_script(cwd: &str, command: Option<&str>) -> String {
+    let shell = user_shell();
+    let script = build_shell_script(&shell, cwd, command);
+    format!("#!/bin/sh\nexec {} -lc {}\n", quote(&shell), quote(&script))
 }
 
 /// The full `--load-config` keyfile: one window grouping all tabs.
