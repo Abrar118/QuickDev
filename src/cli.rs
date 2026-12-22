@@ -256,6 +256,7 @@ fn launch_name_candidates(project: Option<&str>) -> Vec<CompletionCandidate> {
     let groups = load_groups(&path).unwrap_or_default();
     launch_names(&config, &groups)
         .into_iter()
+        .filter(|name| !name.chars().any(char::is_control))
         .map(CompletionCandidate::new)
         .collect()
 }

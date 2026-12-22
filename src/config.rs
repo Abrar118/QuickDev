@@ -529,7 +529,7 @@ pub fn parse_groups(content: &str) -> Result<Groups, String> {
     }
     toml::from_str::<GroupsOnly>(content)
         .map(|file| file.groups)
-        .map_err(|e| format!("invalid [groups]: {}", e.message()))
+        .map_err(|e| format!("invalid [groups]: {}", fzf::sanitize_row(e.message())))
 }
 
 pub fn load_groups(config_path: &Path) -> Result<Groups, String> {

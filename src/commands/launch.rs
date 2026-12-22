@@ -4,7 +4,7 @@ use crate::config::{
     find_project_config, global_config_path, launch_names, load_global_config, load_groups,
     load_project_config, record_launch, resolve_project_config, save_global_config, Groups,
 };
-use crate::fzf;
+use crate::fzf::{self, sanitize_row};
 use crate::launch::{launch_project, plan_launch, render_results};
 use crate::models::{GlobalConfig, ProjectConfig};
 use crate::terminal_app::{
@@ -177,7 +177,11 @@ fn select_named(
                 for member in members {
                     if !items.contains(member.as_str()) {
                         return Err(ui::with_suggestion(
-                            format!("group '{name}' names no item '{member}'"),
+                            format!(
+                                "group '{}' names no item '{}'",
+                                sanitize_row(name),
+                                sanitize_row(member)
+                            ),
                             ui::closest(member, items.iter().copied()),
                         ));
                     }

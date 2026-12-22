@@ -461,3 +461,53 @@ fn shell_completion_offers_item_and_group_names() {
         }
     }
 }
+
+#[test]
+fn config_text_cannot_inject_terminal_escapes() {
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        r#"
+[project]
+name = "proj"
+"pro\u001b[2Jject" = 1
+
+[[terminals]]
+name = "api\u001b[2J"
+path = "no\u001b[2Jpe"
+"co\u001b[2Jmand" = "ls"
+
+[[terminals]]
+name = "api\u001b[2J"
+path = "."
+
+[[applications]]
+name = "editor\u001b[2J"
+path = "gone\u001b[2J"
+args = ["{bo\u001b[2Jgus}"]
+
+[groups]
+"back\u001b[2J" = ["gh\u001b[2Jost"]
+backend = ["editr\u001b[2J"]
+"#,
+    );
+
+    for args in [
+        &["validate"][..],
+        &["validate", "--json"],
+        &["launch", "proj", "editor"],
+        &["launch", "proj", "backend"],
+    ] {
+        let output = quickdev_in(dir.path())
+            .args(["--color", "always"])
+            .args(args)
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success(), "{args:?}");
+        for stream in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains("\u{1b}[2J"), "{args:?}: {text:?}");
+        }
+    }
+}

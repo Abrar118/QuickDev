@@ -1,4 +1,5 @@
 use crate::config::{projects_json, ProjectStatus};
+use crate::fzf::sanitize_row;
 use crate::ui::{self, BOLD, DIM, RED};
 use std::fmt::Write;
 
@@ -77,7 +78,7 @@ pub fn render_doctor(report: &DoctorReport) -> String {
         let issue = p.issue().map(str::to_string).or_else(|| {
             p.config_error
                 .as_ref()
-                .map(|e| e.lines().next().unwrap_or("config error").to_string())
+                .map(|e| sanitize_row(e.lines().next().unwrap_or("config error")))
                 .map(|line| format!("config error: {line}"))
         });
         let row = match issue {
