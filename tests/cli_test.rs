@@ -517,7 +517,11 @@ fn completion_never_offers_runnable_names_to_shells_that_insert_them_unquoted() 
     let dir = tempfile::tempdir().unwrap();
     register(
         dir.path(),
-        "[project]\nname = 'proj'\n[[terminals]]\nname = 'safe'\npath = '.'\n[[terminals]]\nname = 'x$(id)'\npath = '.'\n",
+        "[project]\nname = 'proj'\n\
+         [[terminals]]\nname = 'safe'\npath = '.'\n\
+         [[terminals]]\nname = 'x$(id)'\npath = '.'\n\
+         [[terminals]]\nname = '(id)'\npath = '.'\n\
+         [[terminals]]\nname = 'x*'\npath = '.'\n",
     );
 
     for (shell, offered) in [("bash", false), ("fish", true)] {
@@ -529,7 +533,17 @@ fn completion_never_offers_runnable_names_to_shells_that_insert_them_unquoted() 
             .unwrap();
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("safe"), "{shell}: {stdout}");
-        assert_eq!(stdout.contains("x$(id)"), offered, "{shell}: {stdout}");
+        let candidates: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.split('\t').next())
+            .collect();
+        assert!(candidates.contains(&"safe"), "{shell}: {stdout}");
+        for unsafe_name in ["x$(id)", "(id)", "x*"] {
+            assert_eq!(
+                candidates.contains(&unsafe_name),
+                offered,
+                "{shell} ({unsafe_name}): {stdout}"
+            );
+        }
     }
 }

@@ -273,10 +273,13 @@ pub(crate) fn record_completion_shell() {
 }
 
 fn is_completable(value: &str) -> bool {
-    let quoted_by_shell = QUOTED_BY_SHELL.get() == Some(&true);
-    !value.chars().any(|c| {
-        c.is_control() || (!quoted_by_shell && matches!(c, '$' | '`' | ';' | '|' | '&' | '<' | '>'))
-    })
+    if QUOTED_BY_SHELL.get() == Some(&true) {
+        !value.chars().any(char::is_control)
+    } else {
+        value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '+' | '='))
+    }
 }
 
 fn emulator_candidates() -> Vec<CompletionCandidate> {
