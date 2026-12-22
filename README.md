@@ -210,6 +210,8 @@ quickdev launch --dry-run        # Preview what would launch without opening any
 
 When run without `--all`, an fzf multi-select picker appears — whether you launch the current project or name one explicitly. Use `TAB` to toggle items and `ENTER` to launch. If only one item is configured, it launches directly.
 
+`launch` exits non-zero if any item fails to launch. The launch time is still recorded when at least one item started.
+
 Application `args` support placeholders like `{root}`, `{name}`, and `{cwd}` — see [Application argument placeholders](#application-argument-placeholders).
 
 ### `quickdev list`
@@ -326,8 +328,9 @@ quickdev deregister --delete     # Remove from index AND delete .quickdev.toml
 ### `quickdev validate`
 
 Check the current project's `.quickdev.toml` for problems. Reports errors (terminal
-paths that escape the project root, unsupported emulators, an empty project name) and
-warnings (application paths that don't exist, unknown `{placeholder}` tokens). Exits
+paths that escape the project root or don't exist, duplicate terminal or application
+names, unsupported emulators, an empty project name) and warnings (application paths
+that don't exist, unknown `{placeholder}` tokens, unknown or misspelled keys). Exits
 non-zero if there are any errors.
 
 ```bash

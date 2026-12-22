@@ -12,6 +12,7 @@ fn status(name: &str, healthy: bool) -> ProjectStatus {
         path: format!("/p/{name}"),
         path_exists: healthy,
         config_exists: healthy,
+        config_error: None,
         last_launched: None,
     }
 }

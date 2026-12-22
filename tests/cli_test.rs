@@ -155,3 +155,161 @@ fn shell_completion_offers_registered_project_names() {
         .unwrap();
     assert!(String::from_utf8_lossy(&script.stdout).contains("COMPLETE=\"zsh\""));
 }
+
+fn register(dir: &std::path::Path, config: &str) {
+    std::fs::write(dir.join(".quickdev.toml"), config).unwrap();
+    std::fs::write(
+        dir.join("global.toml"),
+        format!(
+            "[[projects]]\nname = \"proj\"\npath = '{}'\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn doctor_reports_a_broken_config_and_prune_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), "[project\n");
+
+    let text = quickdev_in(dir.path()).arg("doctor").output().unwrap();
+    assert!(!text.status.success());
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("config error"), "got: {stdout}");
+
+    let json = quickdev_in(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(!json.status.success());
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert!(stdout.contains("\"ok\": false"), "got: {stdout}");
+    assert!(stdout.contains("\"healthy\": false"), "got: {stdout}");
+    assert!(
+        stdout.contains("\"config_error\": \"failed to parse"),
+        "got: {stdout}"
+    );
+
+    let prune = quickdev_in(dir.path()).arg("prune").output().unwrap();
+    assert!(prune.status.success());
+    let global = std::fs::read_to_string(dir.path().join("global.toml")).unwrap();
+    assert!(global.contains("name = \"proj\""), "got: {global}");
+}
+
+#[test]
+fn validate_reports_missing_directories_duplicates_and_unknown_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        "[project]\nname = \"proj\"\n\n\
+         [[terminals]]\nname = \"api\"\npath = \"nope\"\n\n\
+         [[terminals]]\nname = \"api\"\npath = \".\"\ncomand = \"ls\"\n\n\
+         [[applications]]\nname = \"ed\"\npath = \"quickdev-no-such-bin\"\n\n\
+         [[applications]]\nname = \"ed\"\npath = \"quickdev-no-such-bin\"\n",
+    );
+
+    let output = quickdev_in(dir.path())
+        .args(["validate", "--json"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success());
+    for expected in [
+        "path not found",
+        "duplicate terminal name 'api'",
+        "duplicate application name 'ed'",
+        "unknown key 'comand' in terminal 'api'",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected:?} in: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn add_still_accepts_a_terminal_directory_that_does_not_exist_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    register(dir.path(), "[project]\nname = \"proj\"\n");
+
+    let output = quickdev_in(dir.path())
+        .args(["add", "terminal", "later", "not-yet"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_exits_non_zero_on_partial_failure_and_records_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        "[project]\nname = \"proj\"\n\n\
+         [[applications]]\nname = \"works\"\npath = \"true\"\n\n\
+         [[applications]]\nname = \"broken\"\npath = \"quickdev-no-such-bin\"\n",
+    );
+
+    let output = quickdev_in(dir.path())
+        .args(["launch", "proj", "--all"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Launched 1/2"), "got: {stdout}");
+    let global = std::fs::read_to_string(dir.path().join("global.toml")).unwrap();
+    assert!(global.contains("last_launched"), "got: {global}");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_fzf_cancel_codes_count_as_cancellation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    register(
+        dir.path(),
+        "[project]\nname = \"proj\"\n\n\
+         [[applications]]\nname = \"a\"\npath = \"true\"\n\n\
+         [[applications]]\nname = \"b\"\npath = \"true\"\n",
+    );
+    let fzf = dir.path().join("fzf");
+    std::fs::write(&fzf, "#!/bin/sh\ncat >/dev/null\nexit \"$FZF_EXIT\"\n").unwrap();
+    std::fs::set_permissions(&fzf, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+
+    for (code, succeeds) in [("1", true), ("130", true), ("2", false)] {
+        let output = quickdev_in(dir.path())
+            .args(["launch", "proj"])
+            .env("PATH", &path)
+            .env("FZF_EXIT", code)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.success(), succeeds, "fzf exit {code}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stdout.contains("Cancelled"),
+            succeeds,
+            "fzf exit {code}: {stdout}"
+        );
+        assert_eq!(
+            stderr.contains("fzf failed"),
+            !succeeds,
+            "fzf exit {code}: {stderr}"
+        );
+    }
+}

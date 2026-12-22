@@ -1,6 +1,6 @@
 use crate::config::{find_project_config, load_project_config, resolve_project_config};
 use crate::ui;
-use crate::validate::{validate_project_config, ValidationReport};
+use crate::validate::{validate_config_file, ValidationReport};
 use anstream::println;
 use std::env;
 
@@ -29,7 +29,7 @@ pub(crate) fn cmd_validate(json: bool) -> Result<(), String> {
     // A config that can't be loaded is the most basic validation failure:
     // report it like any other error, so `--json` consumers still get a report.
     let report = match load_project_config(&config_path) {
-        Ok(config) => validate_project_config(&config, &project_root),
+        Ok(config) => validate_config_file(&config_path, &config, &project_root),
         Err(e) => ValidationReport {
             errors: vec![e],
             warnings: vec![],

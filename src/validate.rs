@@ -1,7 +1,10 @@
 use crate::adapters::resolve_command;
 use crate::config::{is_supported_emulator, json_string};
-use crate::launch::{normalize_path, resolve_terminal_path, KNOWN_PLACEHOLDERS};
+use crate::launch::{
+    normalize_path, resolve_existing_terminal_path, resolve_terminal_path, KNOWN_PLACEHOLDERS,
+};
 use crate::models::{AppEntry, ProjectConfig, TerminalEntry};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Reject a display name QuickDev cannot round-trip.
@@ -106,10 +109,22 @@ pub fn validate_project_config(config: &ProjectConfig, project_root: &Path) -> V
     // the CLI would have refused to create. `validate` is where those configs
     // are caught, since nothing stops a user from writing the file directly.
     for term in &config.terminals {
-        if let Err(e) = validate_terminal_entry(term, project_root) {
+        let checked = validate_terminal_entry(term, project_root)
+            .and_then(|()| resolve_existing_terminal_path(project_root, &term.path));
+        if let Err(e) = checked {
             errors.push(format!("terminal '{}': {e}", term.name));
         }
     }
+    report_duplicates(
+        "terminal",
+        config.terminals.iter().map(|t| t.name.as_str()),
+        &mut errors,
+    );
+    report_duplicates(
+        "application",
+        config.applications.iter().map(|a| a.name.as_str()),
+        &mut errors,
+    );
 
     for app in &config.applications {
         if let Err(e) = validate_app_entry(app) {
@@ -134,6 +149,72 @@ pub fn validate_project_config(config: &ProjectConfig, project_root: &Path) -> V
     }
 
     ValidationReport { errors, warnings }
+}
+
+fn report_duplicates<'a>(
+    kind: &str,
+    names: impl Iterator<Item = &'a str>,
+    errors: &mut Vec<String>,
+) {
+    let mut seen = BTreeMap::new();
+    for name in names {
+        let count = seen.entry(name).or_insert(0);
+        *count += 1;
+        if *count == 2 {
+            errors.push(format!("duplicate {kind} name '{name}'"));
+        }
+    }
+}
+
+pub fn validate_config_file(
+    config_path: &Path,
+    config: &ProjectConfig,
+    project_root: &Path,
+) -> ValidationReport {
+    let mut report = validate_project_config(config, project_root);
+    if let Some(document) = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|content| content.parse::<toml::Table>().ok())
+    {
+        report.warnings.extend(unknown_key_warnings(&document));
+    }
+    report
+}
+
+fn unknown_key_warnings(document: &toml::Table) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut check = |table: &toml::Table, known: &[&str], place: &str| {
+        for key in table.keys().filter(|key| !known.contains(&key.as_str())) {
+            warnings.push(format!("unknown key '{key}'{place}"));
+        }
+    };
+    check(document, &["project", "terminals", "applications"], "");
+    if let Some(project) = document.get("project").and_then(toml::Value::as_table) {
+        check(project, &["name"], " in [project]");
+    }
+    let sections: [(&str, &str, &[&str]); 2] = [
+        (
+            "terminals",
+            "terminal",
+            &["name", "path", "command", "emulator"],
+        ),
+        ("applications", "application", &["name", "path", "args"]),
+    ];
+    for (section, kind, known) in sections {
+        let entries = document.get(section).and_then(toml::Value::as_array);
+        for entry in entries
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_table)
+        {
+            let name = entry
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            check(entry, known, &format!(" in {kind} '{name}'"));
+        }
+    }
+    warnings
 }
 
 /// Token names appearing as `{token}` in `arg` that are not known placeholders.

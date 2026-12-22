@@ -115,14 +115,15 @@ pub(crate) fn cmd_launch(project: Option<String>, all: bool, dry_run: bool) -> R
         )
     );
 
-    let any_success = results.iter().any(|r| r.success);
-    if !any_success {
-        process::exit(1);
-    }
     // Best effort: failing to update the recency stamp must not turn a
     // successful launch into an error.
-    if let Err(e) = record_launch(&global_path, &project_root) {
-        eprintln!("{}", ui::warn(format!("could not record launch time: {e}")));
+    if success > 0 {
+        if let Err(e) = record_launch(&global_path, &project_root) {
+            eprintln!("{}", ui::warn(format!("could not record launch time: {e}")));
+        }
+    }
+    if success < results.len() {
+        process::exit(1);
     }
 
     Ok(())

@@ -15,7 +15,7 @@ use crate::graph::ItemRef;
 use crate::launch::{launch_project, plan_launch, LaunchResult};
 use crate::models::{AppEntry, GlobalProjectEntry, ProjectConfig, ProjectEntry, TerminalEntry};
 use crate::validate::{
-    validate_app_entry, validate_project_config, validate_terminal_entry, ValidationReport,
+    validate_app_entry, validate_config_file, validate_terminal_entry, ValidationReport,
 };
 use std::path::{Path, PathBuf};
 
@@ -307,7 +307,7 @@ pub fn set_emulator(global_path: &Path, emulator: Option<&str>) -> Result<(), St
 pub fn validate(view: &ProjectView) -> Option<ValidationReport> {
     view.config
         .as_ref()
-        .map(|config| validate_project_config(config, &view.root()))
+        .map(|config| validate_config_file(&view.config_path(), config, &view.root()))
 }
 
 /// Keeps only the picked items, like the `launch` fzf picker. `None` keeps all.

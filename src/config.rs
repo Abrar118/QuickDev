@@ -652,6 +652,7 @@ pub struct ProjectStatus {
     pub path: String,
     pub path_exists: bool,
     pub config_exists: bool,
+    pub config_error: Option<String>,
     pub last_launched: Option<u64>,
 }
 
@@ -674,12 +675,25 @@ impl ProjectStatus {
 pub fn project_status(entry: &GlobalProjectEntry) -> ProjectStatus {
     let path = Path::new(&entry.path);
     let path_exists = path.exists();
-    let config_exists = path.join(".quickdev.toml").exists();
+    let config_path = path.join(".quickdev.toml");
+    let config_exists = config_path.exists();
+    let config_error = config_exists
+        .then(|| {
+            fs::read_to_string(&config_path)
+                .map_err(|e| format!("failed to read project config: {e}"))
+                .and_then(|content| {
+                    toml::from_str::<ProjectConfig>(&content)
+                        .map_err(|e| format!("failed to parse project config: {e}"))
+                })
+                .err()
+        })
+        .flatten();
     ProjectStatus {
         name: entry.name.clone(),
         path: entry.path.clone(),
         path_exists,
         config_exists,
+        config_error,
         last_launched: entry.last_launched,
     }
 }
@@ -771,12 +785,15 @@ pub fn projects_json(statuses: &[ProjectStatus]) -> String {
             out.push(',');
         }
         out.push_str(&format!(
-            "\n  {{\"name\": {}, \"path\": {}, \"healthy\": {}, \"path_exists\": {}, \"config_exists\": {}, \"last_launched\": {}}}",
+            "\n  {{\"name\": {}, \"path\": {}, \"healthy\": {}, \"path_exists\": {}, \"config_exists\": {}, \"config_error\": {}, \"last_launched\": {}}}",
             json_string(&s.name),
             json_string(&s.path),
-            s.is_healthy(),
+            s.is_healthy() && s.config_error.is_none(),
             s.path_exists,
             s.config_exists,
+            s.config_error
+                .as_deref()
+                .map_or_else(|| "null".to_string(), json_string),
             s.last_launched
                 .map_or_else(|| "null".to_string(), |t| t.to_string())
         ));
